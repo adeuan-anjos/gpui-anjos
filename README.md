@@ -26,7 +26,8 @@ Como o repositório é privado, o Cargo baixa com o `git` do sistema
 
 - Branch `upstream`: só cópias exatas dos pacotes publicados no crates.io
   (`gpui-pre` e `gpui-pre-windows`), um commit por versão, sem mudanças.
-- Branch `main`: `upstream` + as nossas correções, uma por commit:
+- Branch `main`: `upstream` + as nossas correções (uma por commit) e os
+  merges de cada versão nova. Correções atuais:
   1. **Fontes variáveis** (`FontVariations` em `Font`/`TextStyle`, instância
      como no CSS, instâncias do layout mantidas no `DrawGlyphRun`).
   2. **DirectWrite**: `opsz` automático em pixels (não pontos) e `kern` ligado
@@ -44,30 +45,34 @@ Como o repositório é privado, o Cargo baixa com o `git` do sistema
 4. `git push`, volte o `[patch]` para `git = ...`, rode
    `cargo update -p gpui-pre -p gpui-pre-windows` no projeto e apague o clone.
 
-## Atualizar para uma versão nova do GPUI
+## Atualizar para uma versão nova do GPUI (merge)
 
-Quando o GPUI Kit passar a exigir outra versão do `gpui-pre` (por exemplo
-`=0.3.15`):
+Nunca reescreva a `main` (sem rebase, amend ou force-push): os `Cargo.lock`
+dos projetos apontam para commits dela. Versões novas entram por merge.
 
 1. Clone este repositório numa pasta temporária.
-2. No coss-gpui, suba a versão do `gpui-kit` e rode `cargo fetch` (o patch vai
-   reclamar até o passo 4, o que é esperado). Os pacotes novos ficam em
-   `~/.cargo/registry/src/*/gpui-pre-<versão>` e `gpui-pre-windows-<versão>`.
-3. Na branch `upstream`, troque as duas pastas pelas cópias novas (apague o
-   conteúdo antigo, copie o novo, remova `.cargo_vcs_info.json` e `.cargo-ok`)
-   e faça um commit `Base: gpui-pre e gpui-pre-windows <versão>`.
-4. Na `main`, `git rebase upstream`. Se um commit nosso não encaixar, o Git
-   para no conflito: resolva mantendo a intenção descrita acima. Envie as duas
-   branches (`git push --force-with-lease origin main upstream`).
-5. Confira no coss-gpui:
+2. Num projeto, suba a versão do `gpui-kit` e rode `cargo fetch`; os pacotes
+   novos ficam em `~/.cargo/registry/src/*/gpui-pre-<versão>` e
+   `gpui-pre-windows-<versão>` (o erro do patch é esperado até o passo 5).
+3. `git checkout upstream`, troque as pastas `gpui-pre/` e `gpui-pre-windows/`
+   pelas cópias novas (remova `.cargo_vcs_info.json` e `.cargo-ok`) e faça o
+   commit `Base: gpui-pre e gpui-pre-windows <versão>`.
+4. `git checkout main` e `git merge upstream`.
+5. Conflitos: mantenha a intenção de cada correção da lista acima. Se o GPUI
+   oficial passou a resolver um ponto, fique com a versão oficial e tire o
+   item da lista.
+6. Confira no coss-gpui, com o `[patch]` apontando para a pasta clonada:
    - `cargo clippy --workspace -- -D warnings` e `cargo test -p coss-gpui --lib`;
    - `COSS_DOCS_MEASURE=1` na documentação: cada rótulo do Button deve ficar a
      no máximo ~0,3 px do Chrome (a diferença restante vem de DirectWrite ×
      HarfBuzz em alguns pares de kerning);
    - `tools/parity/shot.ps1` + `measure.ps1 span`: larguras dos botões iguais
      às do Chrome em pixel físico (140/112/132/148/168 a 200%).
-6. Se o GPUI oficial passar a resolver algum dos pontos acima, descarte o nosso
-   commit correspondente no rebase.
+7. `git push origin main upstream`, volte o `[patch]` para `git = ...` e rode
+   `cargo update -p gpui-pre -p gpui-pre-windows` em cada projeto.
+
+O passo a passo completo, para agentes, está na skill `gpui-anjos` do
+coss-gpui (`.claude/skills/gpui-anjos/SKILL.md`).
 
 Testes internos do `gpui-pre` não rodam a partir do pacote publicado (faltam
 dependências de teste do repositório do Zed); a cobertura do comportamento
