@@ -126,6 +126,7 @@ pub struct ImageStyle {
     grayscale: bool,
     object_fit: ObjectFit,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
+    loading_delay: Duration,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
 }
 
@@ -135,6 +136,7 @@ impl Default for ImageStyle {
             grayscale: false,
             object_fit: ObjectFit::Contain,
             loading: None,
+            loading_delay: LOADING_DELAY,
             fallback: None,
         }
     }
@@ -168,6 +170,15 @@ pub trait StyledImage: Sized {
     /// is still being loaded.
     fn with_loading(mut self, loading: impl Fn() -> AnyElement + 'static) -> Self {
         self.image_style().loading = Some(Box::new(loading));
+        self
+    }
+
+    /// How long the image must be loading before the `with_loading` view
+    /// shows ([`LOADING_DELAY`] by default). Zero shows it from the first
+    /// frame, like a placeholder that should never flash in late (an avatar's
+    /// initials, for example).
+    fn loading_delay(mut self, delay: Duration) -> Self {
+        self.image_style().loading_delay = delay;
         self
     }
 }
@@ -394,9 +405,16 @@ impl Element for Img {
                             }
                         }
                         None => {
+                            let delay = self.style.loading_delay;
                             if let Some(state) = &mut state {
+                                if delay.is_zero() && state.started_loading.is_none() {
+                                    // No wait: the placeholder belongs to the
+                                    // first frame, as if the timer had run.
+                                    state.started_loading =
+                                        Some((Instant::now() - delay, Task::ready(())));
+                                }
                                 if let Some((started_loading, _)) = state.started_loading {
-                                    if started_loading.elapsed() > LOADING_DELAY
+                                    if started_loading.elapsed() >= delay
                                         && let Some(loading) = self.style.loading.as_ref()
                                     {
                                         let mut element = loading();
@@ -406,7 +424,7 @@ impl Element for Img {
                                 } else {
                                     let current_view = window.current_view();
                                     let task = window.spawn(cx, async move |cx| {
-                                        cx.background_executor().timer(LOADING_DELAY).await;
+                                        cx.background_executor().timer(delay).await;
                                         cx.update(move |_, cx| {
                                             cx.notify(current_view);
                                         })
