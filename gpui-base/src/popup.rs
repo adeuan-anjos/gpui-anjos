@@ -32,6 +32,7 @@ pub struct Popup {
     style: StyleRefinement,
     anchor: Anchor,
     offset: Pixels,
+    margin: Pixels,
     on_position: Option<Box<dyn Fn(ResolvedPosition, Bounds<Pixels>)>>,
     trigger: AnyElement,
     content: Option<AnyElement>,
@@ -46,6 +47,7 @@ impl Popup {
             style: StyleRefinement::default(),
             anchor: Anchor::TopLeft,
             offset: px(0.),
+            margin: WINDOW_MARGIN,
             on_position: None,
             trigger: trigger.into_any_element(),
             content: None,
@@ -60,6 +62,13 @@ impl Popup {
     /// Gap from the trigger along the anchor's outward direction, zero by default.
     pub fn offset(mut self, offset: Pixels) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Smallest distance kept between the popup and the window edges, 8 px
+    /// by default.
+    pub fn margin(mut self, margin: Pixels) -> Self {
+        self.margin = margin;
         self
     }
 
@@ -212,7 +221,7 @@ impl RenderOnce for Popup {
         root.child(
             deferred(
                 positioner
-                    .margin(WINDOW_MARGIN)
+                    .margin(self.margin)
                     // The host blocks the mouse, so no caller has to remember:
                     // what a popup covers belongs to the popup.
                     .occlude()
