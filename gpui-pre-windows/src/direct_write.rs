@@ -24,13 +24,18 @@ use windows_numerics::Vector2;
 use crate::*;
 use gpui::*;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FontInfo {
     font_family_h: HSTRING,
     font_face: IDWriteFontFace3,
     features: IDWriteTypography,
     fallbacks: Option<IDWriteFontFallback>,
     font_collection: IDWriteFontCollection1,
+    /// Axis values for text layout when the font requested variations. `opsz` is
+    /// left out when it follows the font size.
+    axis_values: Vec<DWRITE_FONT_AXIS_VALUE>,
+    /// Whether `opsz` follows the font size (`font-optical-sizing: auto`).
+    optical_sizing: bool,
 }
 
 pub(crate) struct DirectWriteTextSystem {
@@ -357,6 +362,7 @@ impl DirectWriteState {
             ref fallbacks,
             weight,
             style,
+            ref variations,
         }: &Font,
         collection: &IDWriteFontCollection1,
         factory: &IDWriteFactory5,
@@ -386,6 +392,15 @@ impl DirectWriteState {
             let res = maybe!({
                 let font_face_ref = unsafe { font.GetFontFaceReference(index).log_err()? };
                 let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
+                // A variable font with requested variations is instantiated like CSS does:
+                // every axis at its default, `wght`/`ital` from the font, then the
+                // explicit values. Otherwise DirectWrite would pick a named instance.
+                let (font_face, axis_values) = if variations.is_empty() {
+                    (font_face, Vec::new())
+                } else {
+                    unsafe { instantiate_variations(&font_face, weight, style, variations) }
+                        .unwrap_or((font_face, Vec::new()))
+                };
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
                 let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
@@ -399,6 +414,8 @@ impl DirectWriteState {
                     features: direct_write_features,
                     fallbacks,
                     font_collection: collection.clone(),
+                    axis_values,
+                    optical_sizing: variations.has_optical_sizing(),
                 };
                 Some(font_info)
             });
@@ -496,6 +513,7 @@ impl DirectWriteState {
 
             let mut utf8_offset = 0usize;
             let mut utf16_offset = 0u32;
+            let mut run_ranges = SmallVec::<[(u32, u32, FontId); 4]>::new();
             let text_layout = {
                 let first_run = &font_runs[0];
                 let font_info = &self.fonts[first_run.font_id.0];
@@ -515,6 +533,13 @@ impl DirectWriteState {
                 if let Some(ref fallbacks) = font_info.fallbacks {
                     format.SetFontFallback(fallbacks)?;
                 }
+                if !font_info.axis_values.is_empty() || font_info.optical_sizing {
+                    let format: IDWriteTextFormat3 = format.cast()?;
+                    format.SetFontAxisValues(&font_info.axis_values)?;
+                    if font_info.optical_sizing {
+                        format.SetAutomaticFontAxes(DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE)?;
+                    }
+                }
 
                 let layout = components.factory.CreateTextLayout(
                     text_wide,
@@ -530,10 +555,16 @@ impl DirectWriteState {
                     length: current_text_utf16_length,
                 };
                 layout.SetTypography(&font_info.features, text_range)?;
+                run_ranges.push((
+                    utf16_offset,
+                    utf16_offset + current_text_utf16_length,
+                    first_run.font_id,
+                ));
                 utf16_offset += current_text_utf16_length;
 
                 layout
             };
+            let layout4 = text_layout.cast::<IDWriteTextLayout4>().ok();
 
             let (ascent, descent) = {
                 let mut first_metrics = [DWRITE_LINE_METRICS::default(); 4];
@@ -568,6 +599,14 @@ impl DirectWriteState {
                 text_layout.SetFontStyle(font_info.font_face.GetStyle(), text_range)?;
                 text_layout.SetFontWeight(font_info.font_face.GetWeight(), text_range)?;
                 text_layout.SetTypography(&font_info.features, text_range)?;
+                if let Some(layout4) = &layout4 {
+                    // Also clears the values inherited from the first run's format.
+                    layout4.SetFontAxisValues(&font_info.axis_values, text_range)?;
+                    if font_info.optical_sizing {
+                        layout4.SetAutomaticFontAxes(DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE)?;
+                    }
+                }
+                run_ranges.push((text_range.startPosition, utf16_offset, run.font_id));
 
                 break_ligatures = !break_ligatures;
             }
@@ -579,6 +618,7 @@ impl DirectWriteState {
                 index_converter: StringIndexConverter::new(text),
                 runs: &mut runs,
                 layout: &text_layout,
+                run_ranges: &run_ranges,
                 width: 0.0,
             };
             text_layout.Draw(
@@ -1191,6 +1231,8 @@ struct RendererContext<'t, 'a, 'b> {
     index_converter: StringIndexConverter<'a>,
     runs: &'b mut Vec<ShapedRun>,
     layout: &'b IDWriteTextLayout,
+    /// UTF-16 range of each requested run, to attribute variable font instances.
+    run_ranges: &'b [(u32, u32, FontId)],
     width: f32,
 }
 
@@ -1333,6 +1375,9 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             // so create a new font from it and cache it accordingly. The usual culprit here seems to be Segoe UI Symbol
             .map_or_else(
                 || {
+                    if let Some(font_id) = register_variable_instance(context, font_face, desc) {
+                        return Ok(font_id);
+                    }
                     let font = font_face_to_font(font_face, &self.locale)
                         .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
                     let font_id = match context.text_system.font_to_font_id.get(&font) {
@@ -1621,7 +1666,88 @@ fn font_face_to_font(font_face: &IDWriteFontFace3, locale: &HSTRING) -> Option<F
         weight: font_weight_from_dwrite(weight),
         style: font_style_from_dwrite(style),
         fallbacks: None,
+        variations: FontVariations::default(),
     })
+}
+
+/// Instantiates `font_face` with CSS-like axis values: every axis at its default,
+/// `wght` from `weight`, `ital` from `style`, then the explicit `variations`.
+/// Returns the instance and the values for text layout (without `opsz` when it
+/// follows the font size), or `None` for fonts without variation axes.
+unsafe fn instantiate_variations(
+    font_face: &IDWriteFontFace3,
+    weight: FontWeight,
+    style: FontStyle,
+    variations: &FontVariations,
+) -> Option<(IDWriteFontFace3, Vec<DWRITE_FONT_AXIS_VALUE>)> {
+    let resource = unsafe { font_face.cast::<IDWriteFontFace5>().ok()?.GetFontResource() }
+        .log_err()?;
+    let count = unsafe { resource.GetFontAxisCount() } as usize;
+    if count == 0 {
+        return None;
+    }
+    let mut values = vec![DWRITE_FONT_AXIS_VALUE::default(); count];
+    let mut ranges = vec![DWRITE_FONT_AXIS_RANGE::default(); count];
+    unsafe {
+        resource.GetDefaultFontAxisValues(&mut values).log_err()?;
+        resource.GetFontAxisRanges(&mut ranges).log_err()?;
+    }
+    let tag = |name: &str| DWRITE_FONT_AXIS_TAG(make_open_type_tag(name));
+    for (value, range) in values.iter_mut().zip(&ranges) {
+        let explicit = variations
+            .axes()
+            .iter()
+            .find(|(axis, _)| DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(*axis)) == value.axisTag)
+            .map(|(_, value)| *value);
+        let implied = if value.axisTag == tag("wght") {
+            Some(weight.0)
+        } else if value.axisTag == tag("ital") {
+            Some(if style == FontStyle::Italic { 1. } else { 0. })
+        } else {
+            None
+        };
+        if let Some(requested) = explicit.or(implied) {
+            value.value = requested.clamp(range.minValue, range.maxValue);
+        }
+    }
+    let instance = unsafe { resource.CreateFontFace(DWRITE_FONT_SIMULATIONS_NONE, &values) }
+        .log_err()?
+        .cast::<IDWriteFontFace3>()
+        .ok()?;
+    let automatic_opsz = variations.has_optical_sizing() && variations.value("opsz").is_none();
+    let layout_values = values
+        .into_iter()
+        .filter(|value| !(automatic_opsz && value.axisTag == tag("opsz")))
+        .collect();
+    Some((instance, layout_values))
+}
+
+/// Registers a variable font instance that text layout produced (for example a
+/// size-specific `opsz`) as its own font, inheriting the requested run's settings.
+/// Reselecting it by family name would lose its axis values.
+fn register_variable_instance(
+    context: &mut RendererContext,
+    font_face: &IDWriteFontFace3,
+    desc: &DWRITE_GLYPH_RUN_DESCRIPTION,
+) -> Option<FontId> {
+    let has_variations = font_face
+        .cast::<IDWriteFontFace5>()
+        .is_ok_and(|face| unsafe { face.HasVariations() }.as_bool());
+    if !has_variations {
+        return None;
+    }
+    let (_, _, source) = *context
+        .run_ranges
+        .iter()
+        .find(|(start, end, _)| (*start..*end).contains(&desc.textPosition))?;
+    let state = &mut *context.text_system;
+    let mut info = state.fonts[source.0].clone();
+    info.font_face = font_face.clone();
+    let font_id = FontId(state.fonts.len());
+    state.fonts.push(info);
+    let key = font_face.cast::<IUnknown>().ok()?.as_raw().addr();
+    state.font_info_cache.insert(key, font_id);
+    Some(font_id)
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ne-dwrite-dwrite_font_feature_tag

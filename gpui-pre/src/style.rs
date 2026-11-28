@@ -7,7 +7,7 @@ use std::{
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
+    FontFallbacks, FontFeatures, FontStyle, FontVariations, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
     PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
     point, px, quad, rems, size,
 };
@@ -448,6 +448,9 @@ pub struct TextStyle {
     /// The fallback fonts to use
     pub font_fallbacks: Option<FontFallbacks>,
 
+    /// Axis values for variable fonts
+    pub font_variations: FontVariations,
+
     /// The font size to use, in pixels or rems.
     pub font_size: AbsoluteLength,
 
@@ -490,6 +493,7 @@ impl Default for TextStyle {
             font_family: ".SystemUIFont".into(),
             font_features: FontFeatures::default(),
             font_fallbacks: None,
+            font_variations: FontVariations::default(),
             font_size: rems(1.).into(),
             line_height: phi(),
             font_weight: FontWeight::default(),
@@ -547,6 +551,7 @@ impl TextStyle {
             fallbacks: self.font_fallbacks.clone(),
             weight: self.font_weight,
             style: self.font_style,
+            variations: self.font_variations.clone(),
         }
     }
 
@@ -559,13 +564,7 @@ impl TextStyle {
     pub fn to_run(&self, len: usize) -> TextRun {
         TextRun {
             len,
-            font: Font {
-                family: self.font_family.clone(),
-                features: self.font_features.clone(),
-                fallbacks: self.font_fallbacks.clone(),
-                weight: self.font_weight,
-                style: self.font_style,
-            },
+            font: self.font(),
             color: self.color,
             background_color: self.background_color,
             underline: self.underline,

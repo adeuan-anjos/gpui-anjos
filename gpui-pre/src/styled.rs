@@ -1,6 +1,6 @@
 use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
-    DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle,
+    DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontFeatures, FontStyle, FontVariations,
     FontWeight, GridPlacement, GridTemplate, GridTemplateMinSize, Hsla, JustifyContent, Length,
     SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
     TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
@@ -716,6 +716,13 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Sets the variable font axis values for this element and its children,
+    /// like CSS `font-variation-settings` and `font-optical-sizing`.
+    fn font_variations(mut self, variations: FontVariations) -> Self {
+        self.text_style().font_variations = Some(variations);
+        self
+    }
+
     /// Sets the font of this element and its children.
     fn font(mut self, font: Font) -> Self {
         let Font {
@@ -724,6 +731,7 @@ pub trait Styled: Sized {
             fallbacks,
             weight,
             style,
+            variations,
         } = font;
 
         let text_style = self.text_style();
@@ -732,6 +740,7 @@ pub trait Styled: Sized {
         text_style.font_weight = Some(weight);
         text_style.font_style = Some(style);
         text_style.font_fallbacks = fallbacks;
+        text_style.font_variations = Some(variations);
 
         self
     }

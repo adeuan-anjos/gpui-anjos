@@ -1,11 +1,13 @@
 mod font_fallbacks;
 mod font_features;
+mod font_variations;
 mod line;
 mod line_layout;
 mod line_wrapper;
 
 pub use font_fallbacks::*;
 pub use font_features::*;
+pub use font_variations::*;
 pub use line::*;
 pub use line_layout::*;
 pub use line_wrapper::*;
@@ -1152,6 +1154,10 @@ pub struct Font {
 
     /// The font style.
     pub style: FontStyle,
+
+    /// Axis values for variable fonts (`font-variation-settings` and
+    /// `font-optical-sizing` in CSS).
+    pub variations: FontVariations,
 }
 
 impl Default for Font {
@@ -1168,6 +1174,7 @@ pub fn font(family: impl Into<SharedString>) -> Font {
         weight: FontWeight::default(),
         style: FontStyle::default(),
         fallbacks: None,
+        variations: FontVariations::default(),
     }
 }
 
