@@ -42,6 +42,14 @@ pub struct List {
 }
 
 impl List {
+    /// Animate mouse-wheel scrolling like the browser's smooth scrolling.
+    ///
+    /// See [`Style::smooth_wheel_scroll`](crate::Style::smooth_wheel_scroll) for details.
+    pub fn smooth_wheel_scroll(mut self) -> Self {
+        self.style.smooth_wheel_scroll = Some(true);
+        self
+    }
+
     /// Set the sizing behavior for the list.
     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
@@ -72,6 +80,20 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+    smooth: Option<ListSmoothScroll>,
+}
+
+/// A running wheel animation (`List::smooth_wheel_scroll`). It is kept as the
+/// distance travelled toward the end of the list, applied a step at a time,
+/// so items measured mid-animation do not throw it off.
+#[derive(Clone, Copy)]
+struct ListSmoothScroll {
+    /// `y` is the distance from where the animation started (positive moves
+    /// toward the end).
+    curve: crate::smooth_scroll::SmoothScroll,
+    applied: Pixels,
+    /// Where the animation left the list; any other scroll cancels it.
+    anchor: ListOffset,
 }
 
 #[derive(Clone, Copy)]
@@ -324,6 +346,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            smooth: None,
         })));
         state.splice(0..0, item_count);
         state
@@ -882,9 +905,13 @@ impl StateInner {
         let padding = self.last_padding.unwrap_or_default();
         let scroll_max =
             (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
-        let new_scroll_top = (self.scroll_top(scroll_top) - delta.y)
-            .max(px(0.))
-            .min(scroll_max);
+        let old_scroll_top = self.scroll_top(scroll_top);
+        let new_scroll_top = (old_scroll_top - delta.y).max(px(0.)).min(scroll_max);
+        // Moving takes the event away from the scroll containers around the
+        // list (scroll chaining); at its edge they still get it.
+        if new_scroll_top != old_scroll_top {
+            window.scroll_consumed = true;
+        }
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.set_scroll_anchor(None);
@@ -921,6 +948,133 @@ impl StateInner {
         }
 
         cx.notify(current_view);
+    }
+
+    fn scroll_max(&self, height: Pixels) -> Pixels {
+        let padding = self.last_padding.unwrap_or_default();
+        (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.))
+    }
+
+    /// The scroll top in pixels as laid out (a bottom-aligned list without an
+    /// anchor sits at the end).
+    fn resolved_scroll_top(&self, max: Pixels) -> Pixels {
+        self.scroll_top(&self.logical_scroll_top()).min(max)
+    }
+
+    /// Moves the scroll top to `new_scroll_top` pixels, as `scroll` does.
+    fn set_scroll_top_px(&mut self, new_scroll_top: Pixels, max: Pixels) {
+        if self.alignment == ListAlignment::Bottom && new_scroll_top >= max {
+            self.set_scroll_anchor(None);
+        } else {
+            let (start, ..) =
+                self.items
+                    .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
+            self.set_scroll_anchor(Some(ListOffset {
+                item_ix: start.count,
+                offset_in_item: new_scroll_top - start.height,
+            }));
+        }
+    }
+
+    fn call_scroll_handler(&mut self, height: Pixels, window: &mut Window, cx: &mut App) {
+        let scroll_top = self.logical_scroll_top();
+        if let Some(handler) = self.scroll_handler.as_mut() {
+            let visible_range = Self::visible_range(&self.items, height, &scroll_top);
+            handler(
+                &ListScrollEvent {
+                    visible_range,
+                    count: self.items.summary().count,
+                    is_scrolled: self.scroll_anchor.is_some(),
+                    is_following_tail: matches!(
+                        self.follow_state,
+                        FollowState::Tail { is_following: true }
+                    ),
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// A wheel notch with smooth scrolling: start or retarget the animation.
+    /// At the edge, with nothing running, the event is left to the scroll
+    /// containers around the list.
+    fn smooth_wheel(
+        &mut self,
+        height: Pixels,
+        delta_y: Pixels,
+        current_view: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.reset || delta_y == px(0.) {
+            return;
+        }
+        let max = self.scroll_max(height);
+        let top = self.resolved_scroll_top(max);
+        let anchor = self.logical_scroll_top();
+        let running = self.smooth.filter(|smooth| smooth.anchor == anchor);
+        let remaining = running.map_or(px(0.), |smooth| smooth.curve.target().y - smooth.applied);
+        let base = top + remaining;
+        let goal = (base - delta_y).max(px(0.)).min(max);
+        if goal == base && running.is_none() {
+            return;
+        }
+        window.scroll_consumed = true;
+        if goal == base {
+            return;
+        }
+        let now = cx.background_executor().now();
+        self.smooth = Some(match running {
+            Some(mut smooth) => {
+                let target = smooth.applied + (goal - top);
+                smooth.curve.retarget(point(px(0.), target), now);
+                smooth
+            }
+            None => ListSmoothScroll {
+                curve: crate::smooth_scroll::SmoothScroll::new(
+                    crate::ScrollAnimationKind::Wheel,
+                    Point::default(),
+                    point(px(0.), goal - top),
+                    now,
+                ),
+                applied: px(0.),
+                anchor,
+            },
+        });
+        if delta_y > px(0.) {
+            self.follow_state.stop_following();
+        }
+        cx.notify(current_view);
+    }
+
+    /// Advances the wheel animation before the items are laid out.
+    fn tick_smooth(&mut self, height: Pixels, window: &mut Window, cx: &mut App) {
+        let Some(mut smooth) = self.smooth.take() else {
+            return;
+        };
+        if smooth.anchor != self.logical_scroll_top() {
+            return;
+        }
+        let (position, running) = smooth.curve.tick(cx.background_executor().now());
+        let step = position.y - smooth.applied;
+        smooth.applied = position.y;
+        let max = self.scroll_max(height);
+        let top = self.resolved_scroll_top(max);
+        let next = (top + step).max(px(0.)).min(max);
+        if next != top {
+            self.set_scroll_top_px(next, max);
+            if step < px(0.) {
+                self.follow_state.stop_following();
+            }
+            self.call_scroll_handler(height, window, cx);
+        }
+        // Stuck at an edge: nothing left to animate.
+        if running && (next != top || step == px(0.)) {
+            smooth.anchor = self.logical_scroll_top();
+            self.smooth = Some(smooth);
+            window.request_animation_frame();
+        }
     }
 
     fn logical_scroll_top(&self) -> ListOffset {
@@ -1582,6 +1736,8 @@ impl Element for List {
             state.measuring_behavior.reset();
         }
 
+        state.tick_smooth(bounds.size.height, window, cx);
+
         let mut autoscroll = true;
         let layout = loop {
             match state.prepaint_items(
@@ -1627,8 +1783,24 @@ impl Element for List {
         let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
         let mut accumulated_scroll_delta = ScrollDelta::default();
+        let smooth_wheel_scroll = self.style.smooth_wheel_scroll == Some(true);
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+            // A scroll container inside the list already took this event.
+            if phase == DispatchPhase::Bubble
+                && !window.scroll_consumed
+                && hitbox_id.should_handle_scroll(window)
+            {
+                if smooth_wheel_scroll && let ScrollDelta::Lines(_) = event.delta {
+                    let delta = event.delta.pixel_delta(crate::smooth_scroll::WHEEL_LINE);
+                    list_state.0.borrow_mut().smooth_wheel(
+                        height,
+                        delta.y,
+                        current_view,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(

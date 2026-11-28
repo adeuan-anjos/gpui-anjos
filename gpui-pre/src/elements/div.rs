@@ -23,8 +23,8 @@ use crate::{
     KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    Point, Render, ScrollDelta, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled,
+    Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -1592,6 +1592,14 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Animate mouse-wheel scrolling like the browser's smooth scrolling.
+    ///
+    /// See [`Style::smooth_wheel_scroll`](crate::Style::smooth_wheel_scroll) for details.
+    fn smooth_wheel_scroll(mut self) -> Self {
+        self.interactivity().base_style.smooth_wheel_scroll = Some(true);
+        self
+    }
+
     /// Track the scroll state of this element with the given handle.
     fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
         self.interactivity().tracked_scroll_handle = Some(scroll_handle.clone());
@@ -2533,7 +2541,7 @@ impl Interactivity {
         bounds: Bounds<Pixels>,
         style: &Style,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Point<Pixels> {
         fn round_to_two_decimals(pixels: Pixels) -> Pixels {
             const ROUNDING_FACTOR: f32 = 100.0;
@@ -2584,12 +2592,39 @@ impl Interactivity {
             self.scroll_max.set(scroll_max);
             let mut scroll_offset = scroll_offset.borrow_mut();
 
+            // A running wheel animation moves the offset before it is used.
+            let mut smooth = self
+                .ongoing_scroll
+                .as_ref()
+                .map(|ongoing| ongoing.borrow_mut());
+            if let Some(ongoing) = smooth.as_deref_mut()
+                && let Some(animation) = ongoing.smooth.as_mut()
+            {
+                if animation.owns(*scroll_offset) && !scroll_to_bottom {
+                    let (position, running) = animation.tick(cx.background_executor().now());
+                    *scroll_offset = position;
+                    if running {
+                        window.request_animation_frame();
+                    } else {
+                        ongoing.smooth = None;
+                    }
+                } else {
+                    ongoing.smooth = None;
+                }
+            }
+
             scroll_offset.x = scroll_offset.x.clamp(-scroll_max.x, px(0.));
             if scroll_to_bottom {
                 scroll_offset.y = -scroll_max.y;
             } else {
                 scroll_offset.y = scroll_offset.y.clamp(-scroll_max.y, px(0.));
             }
+            if let Some(ongoing) = smooth.as_deref_mut()
+                && let Some(animation) = ongoing.smooth.as_mut()
+            {
+                animation.clamped(*scroll_offset);
+            }
+            drop(smooth);
 
             if let Some(mut scroll_handle_state) = tracked_scroll_handle {
                 scroll_handle_state.max_offset = scroll_max;
@@ -3446,15 +3481,26 @@ impl Interactivity {
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
+            let smooth_wheel_scroll = style.smooth_wheel_scroll;
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             let scroll_max = self.scroll_max.get();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                if phase == DispatchPhase::Bubble
+                    && !window.scroll_consumed
+                    && hitbox.should_handle_scroll(window)
+                {
                     let mut scroll_offset = scroll_offset.borrow_mut();
                     let old_scroll_offset = *scroll_offset;
-                    let mut delta = event.delta.pixel_delta(line_height);
+                    let smooth = smooth_wheel_scroll
+                        && matches!(event.delta, ScrollDelta::Lines(_))
+                        && ongoing_scroll.is_some();
+                    let mut delta = if smooth {
+                        event.delta.pixel_delta(crate::smooth_scroll::WHEEL_LINE)
+                    } else {
+                        event.delta.pixel_delta(line_height)
+                    };
 
                     if restrict_scroll_to_axis
                         && event.delta.precise()
@@ -3491,14 +3537,49 @@ impl Interactivity {
                         }
                     }
                     // Like the browser, the innermost container that can still
-                    // move takes the scroll; at its edge the event goes on to
-                    // the containers around it (scroll chaining). Without the
-                    // clamp here, every nested container scrolled at once.
+                    // move takes the scroll; at its edge the containers around
+                    // it get the event (scroll chaining). Without the clamp
+                    // here, every nested container scrolled at once. The event
+                    // keeps propagating, so `on_scroll` listeners still run;
+                    // `scroll_consumed` only stops the other containers.
+                    if smooth && let Some(ongoing_scroll) = &ongoing_scroll {
+                        // The notch adds to where the running animation is
+                        // going, not to where it is now.
+                        let mut ongoing = ongoing_scroll.borrow_mut();
+                        let running = ongoing
+                            .smooth
+                            .filter(|animation| animation.owns(old_scroll_offset));
+                        let base = running
+                            .map(|animation| animation.target())
+                            .unwrap_or(old_scroll_offset);
+                        let target = point(
+                            (base.x + delta_x).clamp(-scroll_max.x, px(0.)),
+                            (base.y + delta_y).clamp(-scroll_max.y, px(0.)),
+                        );
+                        if target != base || (running.is_some() && target != old_scroll_offset) {
+                            let now = cx.background_executor().now();
+                            ongoing.smooth = Some(match running {
+                                Some(mut animation) => {
+                                    animation.retarget(target, now);
+                                    animation
+                                }
+                                None => crate::smooth_scroll::SmoothScroll::new(
+                                    crate::ScrollAnimationKind::Wheel,
+                                    old_scroll_offset,
+                                    target,
+                                    now,
+                                ),
+                            });
+                            cx.notify(current_view);
+                            window.scroll_consumed = true;
+                        }
+                        return;
+                    }
                     scroll_offset.y = (scroll_offset.y + delta_y).clamp(-scroll_max.y, px(0.));
                     scroll_offset.x = (scroll_offset.x + delta_x).clamp(-scroll_max.x, px(0.));
                     if *scroll_offset != old_scroll_offset {
                         cx.notify(current_view);
-                        cx.stop_propagation();
+                        window.scroll_consumed = true;
                     }
                 }
             });
@@ -4508,6 +4589,55 @@ impl ScrollHandle {
     pub fn set_offset(&self, position: Point<Pixels>) {
         let state = self.0.borrow();
         *state.offset.borrow_mut() = position;
+    }
+
+    /// Where the offset is heading: the target of a running scroll animation
+    /// (see [`Self::animate_offset_to`] and `smooth_wheel_scroll`), or the
+    /// current offset.
+    pub fn target_offset(&self) -> Point<Pixels> {
+        let state = self.0.borrow();
+        let offset = *state.offset.borrow();
+        state
+            .ongoing_scroll
+            .borrow()
+            .smooth
+            .filter(|animation| animation.owns(offset))
+            .map(|animation| animation.target())
+            .unwrap_or(offset)
+    }
+
+    /// Animates the offset to `position` (clamped to the scrollable range),
+    /// with the browser's smooth-scroll curve for `kind`. A running animation
+    /// continues toward the new target at its current speed. Returns whether
+    /// the target changed; the caller redraws (`Window::refresh`) to start it.
+    /// [`Self::set_offset`] cancels the animation.
+    pub fn animate_offset_to(
+        &self,
+        position: Point<Pixels>,
+        kind: crate::ScrollAnimationKind,
+        cx: &App,
+    ) -> bool {
+        let state = self.0.borrow();
+        let max = state.max_offset;
+        let target = point(
+            position.x.clamp(-max.x, px(0.)),
+            position.y.clamp(-max.y, px(0.)),
+        );
+        let offset = *state.offset.borrow();
+        let mut ongoing = state.ongoing_scroll.borrow_mut();
+        let running = ongoing.smooth.filter(|animation| animation.owns(offset));
+        if running.map_or(offset, |animation| animation.target()) == target {
+            return false;
+        }
+        let now = cx.background_executor().now();
+        ongoing.smooth = Some(match running {
+            Some(mut animation) => {
+                animation.retarget(target, now);
+                animation
+            }
+            None => crate::smooth_scroll::SmoothScroll::new(kind, offset, target, now),
+        });
+        true
     }
 
     /// Get the logical scroll top, based on a child index and a pixel offset.

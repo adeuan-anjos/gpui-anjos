@@ -49,6 +49,7 @@ mod platform;
 mod platform_scheduler;
 mod scene;
 mod shared_uri;
+mod smooth_scroll;
 mod spring;
 mod style;
 mod styled;
@@ -124,6 +125,7 @@ pub use elements::*;
 pub use executor::*;
 pub use geometry::*;
 pub use gestures::*;
+pub use smooth_scroll::ScrollAnimationKind;
 pub use global::*;
 pub use gpui_macros::{
     AppContext, IntoElement, Render, VisualContext, bench, property_test, register_action, test,

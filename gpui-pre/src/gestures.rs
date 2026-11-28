@@ -45,6 +45,8 @@ fn movements_oppose(left: Point<Pixels>, right: Point<Pixels>) -> bool {
 pub struct OngoingScroll {
     last_event: Option<Instant>,
     axis: Option<Axis>,
+    /// The running wheel animation of a container with smooth wheel scrolling.
+    pub(crate) smooth: Option<crate::smooth_scroll::SmoothScroll>,
 }
 
 impl OngoingScroll {

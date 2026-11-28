@@ -1277,6 +1277,10 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
+    /// Set by the first scroll container that moves for the current scroll
+    /// event, so that the containers around it leave the event alone (scroll
+    /// chaining). Reset for every dispatched event.
+    pub(crate) scroll_consumed: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
@@ -2468,6 +2472,7 @@ impl Window {
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
+            scroll_consumed: false,
             mouse_position,
             mouse_hit_test: HitTest::default(),
             modifiers,
@@ -6167,6 +6172,7 @@ impl Window {
         cx.propagate_event = true;
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
+        self.scroll_consumed = false;
 
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform
