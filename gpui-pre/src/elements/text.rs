@@ -740,7 +740,11 @@ impl TextLayout {
                 for line in &lines {
                     let line_size = line.size(line_height);
                     size.height += line_size.height;
-                    size.width = size.width.max(line_size.width).ceil();
+                    // Not rounded here: Taffy snaps measured sizes up to whole device
+                    // pixels, which already keeps the text from wrapping at its own
+                    // width. Rounding to logical pixels first added up to 1 px (2 dp at
+                    // 200%) to every text element.
+                    size.width = size.width.max(line_size.width);
                 }
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
