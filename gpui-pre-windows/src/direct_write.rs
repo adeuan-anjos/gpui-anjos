@@ -34,8 +34,28 @@ struct FontInfo {
     /// Axis values for text layout when the font requested variations. `opsz` is
     /// left out when it follows the font size.
     axis_values: Vec<DWRITE_FONT_AXIS_VALUE>,
-    /// Whether `opsz` follows the font size (`font-optical-sizing: auto`).
-    optical_sizing: bool,
+    /// Range of the `opsz` axis when it follows the font size
+    /// (`font-optical-sizing: auto`).
+    optical_size_range: Option<(f32, f32)>,
+}
+
+impl FontInfo {
+    /// Axis values for laying out text at `font_size`. Like CSS, an automatic
+    /// `opsz` equals the font size in pixels (DIPs). DirectWrite's own automatic
+    /// optical sizing uses points (0.75 of the pixel size), which browsers do not.
+    fn layout_axis_values(&self, font_size: f32) -> Cow<'_, [DWRITE_FONT_AXIS_VALUE]> {
+        match self.optical_size_range {
+            Some((min, max)) => {
+                let mut values = self.axis_values.clone();
+                values.push(DWRITE_FONT_AXIS_VALUE {
+                    axisTag: DWRITE_FONT_AXIS_TAG(make_open_type_tag("opsz")),
+                    value: font_size.clamp(min, max),
+                });
+                Cow::Owned(values)
+            }
+            None => Cow::Borrowed(&self.axis_values),
+        }
+    }
 }
 
 pub(crate) struct DirectWriteTextSystem {
@@ -395,11 +415,11 @@ impl DirectWriteState {
                 // A variable font with requested variations is instantiated like CSS does:
                 // every axis at its default, `wght`/`ital` from the font, then the
                 // explicit values. Otherwise DirectWrite would pick a named instance.
-                let (font_face, axis_values) = if variations.is_empty() {
-                    (font_face, Vec::new())
+                let (font_face, axis_values, optical_size_range) = if variations.is_empty() {
+                    (font_face, Vec::new(), None)
                 } else {
                     unsafe { instantiate_variations(&font_face, weight, style, variations) }
-                        .unwrap_or((font_face, Vec::new()))
+                        .unwrap_or((font_face, Vec::new(), None))
                 };
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
@@ -415,7 +435,7 @@ impl DirectWriteState {
                     fallbacks,
                     font_collection: collection.clone(),
                     axis_values,
-                    optical_sizing: variations.has_optical_sizing(),
+                    optical_size_range,
                 };
                 Some(font_info)
             });
@@ -533,12 +553,10 @@ impl DirectWriteState {
                 if let Some(ref fallbacks) = font_info.fallbacks {
                     format.SetFontFallback(fallbacks)?;
                 }
-                if !font_info.axis_values.is_empty() || font_info.optical_sizing {
+                let axis_values = font_info.layout_axis_values(font_size.as_f32());
+                if !axis_values.is_empty() {
                     let format: IDWriteTextFormat3 = format.cast()?;
-                    format.SetFontAxisValues(&font_info.axis_values)?;
-                    if font_info.optical_sizing {
-                        format.SetAutomaticFontAxes(DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE)?;
-                    }
+                    format.SetFontAxisValues(&axis_values)?;
                 }
 
                 let layout = components.factory.CreateTextLayout(
@@ -601,10 +619,8 @@ impl DirectWriteState {
                 text_layout.SetTypography(&font_info.features, text_range)?;
                 if let Some(layout4) = &layout4 {
                     // Also clears the values inherited from the first run's format.
-                    layout4.SetFontAxisValues(&font_info.axis_values, text_range)?;
-                    if font_info.optical_sizing {
-                        layout4.SetAutomaticFontAxes(DWRITE_AUTOMATIC_FONT_AXES_OPTICAL_SIZE)?;
-                    }
+                    let axis_values = font_info.layout_axis_values(font_size);
+                    layout4.SetFontAxisValues(&axis_values, text_range)?;
                 }
                 run_ranges.push((text_range.startPosition, utf16_offset, run.font_id));
 
@@ -1679,7 +1695,11 @@ unsafe fn instantiate_variations(
     weight: FontWeight,
     style: FontStyle,
     variations: &FontVariations,
-) -> Option<(IDWriteFontFace3, Vec<DWRITE_FONT_AXIS_VALUE>)> {
+) -> Option<(
+    IDWriteFontFace3,
+    Vec<DWRITE_FONT_AXIS_VALUE>,
+    Option<(f32, f32)>,
+)> {
     let resource = unsafe { font_face.cast::<IDWriteFontFace5>().ok()?.GetFontResource() }
         .log_err()?;
     let count = unsafe { resource.GetFontAxisCount() } as usize;
@@ -1715,11 +1735,20 @@ unsafe fn instantiate_variations(
         .cast::<IDWriteFontFace3>()
         .ok()?;
     let automatic_opsz = variations.has_optical_sizing() && variations.value("opsz").is_none();
+    let optical_size_range = automatic_opsz
+        .then(|| {
+            values
+                .iter()
+                .zip(&ranges)
+                .find(|(value, _)| value.axisTag == tag("opsz"))
+                .map(|(_, range)| (range.minValue, range.maxValue))
+        })
+        .flatten();
     let layout_values = values
         .into_iter()
-        .filter(|value| !(automatic_opsz && value.axisTag == tag("opsz")))
+        .filter(|value| !(optical_size_range.is_some() && value.axisTag == tag("opsz")))
         .collect();
-    Some((instance, layout_values))
+    Some((instance, layout_values, optical_size_range))
 }
 
 /// Registers a variable font instance that text layout produced (for example a
@@ -1759,11 +1788,16 @@ fn apply_font_features(
 
     // All of these features are enabled by default by DirectWrite.
     // If you want to (and can) peek into the source of DirectWrite
+    let mut feature_kern = make_direct_write_feature("kern", 1);
     let mut feature_liga = make_direct_write_feature("liga", 1);
     let mut feature_clig = make_direct_write_feature("clig", 1);
     let mut feature_calt = make_direct_write_feature("calt", 1);
 
     for (tag, value) in tag_values {
+        if tag.as_str() == "kern" {
+            feature_kern.parameter = *value;
+            continue;
+        }
         if tag.as_str() == "liga" && *value == 0 {
             feature_liga.parameter = 0;
             continue;
@@ -1782,6 +1816,7 @@ fn apply_font_features(
         }
     }
     unsafe {
+        direct_write_features.AddFontFeature(feature_kern)?;
         direct_write_features.AddFontFeature(feature_liga)?;
         direct_write_features.AddFontFeature(feature_clig)?;
         direct_write_features.AddFontFeature(feature_calt)?;
