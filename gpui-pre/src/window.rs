@@ -4991,6 +4991,44 @@ impl Window {
             if shadow.inset {
                 continue;
             }
+            // CSS grows the corners with the spread (css-backgrounds-3,
+            // "shadow shape"): a radius r becomes r + s, or less when r < s,
+            // and a square corner stays square. Keeping r made focus rings
+            // (`0 0 0 3px`) visibly tighter than in the browser.
+            let spread = shadow.spread_radius;
+            let grow = |r: Pixels| {
+                if spread <= Pixels::ZERO {
+                    (r + spread).max(Pixels::ZERO)
+                } else if r >= spread {
+                    r + spread
+                } else {
+                    let ratio = r / spread;
+                    r + spread * (1. + (ratio - 1.).powi(3))
+                }
+            };
+            let shadow_radii = Corners {
+                top_left: grow(corner_radii.top_left),
+                top_right: grow(corner_radii.top_right),
+                bottom_right: grow(corner_radii.bottom_right),
+                bottom_left: grow(corner_radii.bottom_left),
+            };
+            // A ring (no blur, no offset) is drawn as a hollow border: a CSS
+            // box shadow is clipped to the outside of the border box, so a
+            // translucent background must not show the shadow through it.
+            if shadow.blur_radius <= Pixels::ZERO
+                && shadow.offset == Point::default()
+                && spread > Pixels::ZERO
+            {
+                self.paint_quad(quad(
+                    bounds.dilate(spread),
+                    shadow_radii,
+                    crate::transparent_black(),
+                    spread,
+                    shadow.color,
+                    BorderStyle::Solid,
+                ));
+                continue;
+            }
             let shape_bounds =
                 self.cover_bounds((bounds + shadow.offset).dilate(shadow.spread_radius));
             if shape_bounds.is_empty() {
@@ -5006,7 +5044,7 @@ impl Window {
                 corner_radii: Corners::default(),
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
-                shape_corner_radii: corner_radii.scale(scale_factor),
+                shape_corner_radii: shadow_radii.scale(scale_factor),
                 inset: false.into(),
                 pad: 0,
             });
