@@ -1,6 +1,7 @@
 # gpui-anjos
 
-GPUI com as nossas correções, usado pelo coss-gpui e pelo Zapzap. Decisão de
+GPUI e `gpui-base` (primitivas do GPUI Kit) com as nossas correções, usados
+pelo coss-gpui e pelo Zapzap. Decisão de
 28/11/2026: as correções ficam **só aqui**, sem PR para o Zed. Quando o GPUI
 atualizar, a versão nova entra como base e as nossas correções são reaplicadas
 por cima. Toda correção futura no GPUI também entra aqui.
@@ -15,10 +16,11 @@ compilado:
 [patch.crates-io]
 gpui-pre = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
 gpui-pre-windows = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
+gpui-base = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
 ```
 
 O commit usado fica gravado no `Cargo.lock`. Depois de enviar uma correção
-nova, atualize os projetos com `cargo update -p gpui-pre -p gpui-pre-windows`.
+nova, atualize os projetos com `cargo update -p gpui-pre -p gpui-pre-windows -p gpui-base`.
 O repositório é privado: o Cargo usa as credenciais do Git do Windows (Git
 Credential Manager). Se o `git` funciona e o Cargo não, acrescente
 `[net] git-fetch-with-cli = true` ao `.cargo/config.toml` do projeto.
@@ -26,7 +28,7 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
 ## Como o histórico está organizado
 
 - Branch `upstream`: só cópias exatas dos pacotes publicados no crates.io
-  (`gpui-pre` e `gpui-pre-windows`), um commit por versão, sem mudanças.
+  (`gpui-pre`, `gpui-pre-windows` e `gpui-base`), um commit por versão, sem mudanças.
 - Branch `main`: `upstream` + as nossas correções (uma por commit) e os
   merges de cada versão nova. Correções atuais:
   1. **Fontes variáveis** (`FontVariations` em `Font`/`TextStyle`, instância
@@ -38,6 +40,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
   4. **Rolagem aninhada**: a roda do mouse rola só o contêiner mais interno
      que ainda pode andar; no fim dele, o evento segue para os de fora, como
      no navegador. Antes, todos os contêineres sob o ponteiro rolavam juntos.
+  5. **`gpui-base`, campos de texto**: altura do cursor configurável
+     (`set_caret_height`; o navegador usa a altura da fonte, não a da linha);
+     `set_dim_when_disabled(false)` para não esmaecer o texto duas vezes
+     quando o campo inteiro já fica translúcido; campo desabilitado sai da
+     ordem do Tab.
 
 ## Fazer uma correção nova
 
@@ -47,7 +54,7 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
 3. Um commit por correção na `main`, explicando o problema e como foi medido;
    acrescente a correção à lista acima.
 4. `git push`, volte o `[patch]` para `git = ...`, rode
-   `cargo update -p gpui-pre -p gpui-pre-windows` no projeto e apague o clone.
+   `cargo update -p gpui-pre -p gpui-pre-windows -p gpui-base` no projeto e apague o clone.
 
 ## Atualizar para uma versão nova do GPUI (merge)
 
@@ -73,7 +80,7 @@ dos projetos apontam para commits dela. Versões novas entram por merge.
    - `tools/parity/shot.ps1` + `measure.ps1 span`: larguras dos botões iguais
      às do Chrome em pixel físico (140/112/132/148/168 a 200%).
 7. `git push origin main upstream`, volte o `[patch]` para `git = ...` e rode
-   `cargo update -p gpui-pre -p gpui-pre-windows` em cada projeto.
+   `cargo update -p gpui-pre -p gpui-pre-windows -p gpui-base` em cada projeto.
 
 O passo a passo completo, para agentes, está na skill `gpui-anjos` do
 coss-gpui (`.claude/skills/gpui-anjos/SKILL.md`).

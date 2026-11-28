@@ -1198,7 +1198,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             )
         };
 
-        let cursor_height = 0.85 * line_height;
+        let cursor_height = state
+            .caret_height
+            .map_or(0.85 * line_height, |height| height.min(line_height));
 
         for selection in state.selections.iter() {
             let is_active = selection.id == active_id;
@@ -3406,7 +3408,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let placeholder = self.placeholder.clone();
 
         let text_style = window.text_style();
-        let disabled = state.disabled;
+        let disabled = state.disabled && state.dim_when_disabled;
         let dim = |color: Hsla| if disabled { color.opacity(0.5) } else { color };
         let fg = dim(text_style.color);
         let (display_text, text_color) = if is_empty {
@@ -4067,7 +4069,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             (
                 state.focus_handle.clone(),
                 state.show_cursor(window, cx),
-                state.disabled,
+                state.disabled && state.dim_when_disabled,
                 state.editor_style.clone(),
                 state.editor_paddings,
             )

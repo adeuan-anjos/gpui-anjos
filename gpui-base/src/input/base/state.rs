@@ -566,6 +566,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// colours once and then never see them as unset again, which is the same
     /// freeze in a different place.
     projected_editor_style: InputEditorStyle,
+    /// Height of the caret; `None` keeps 85% of the line height.
+    pub(super) caret_height: Option<Pixels>,
+    /// Whether a disabled input paints its text and colors at half opacity.
+    pub(super) dim_when_disabled: bool,
     pub(super) fold_placeholder_renderer: Option<FoldPlaceholderRenderer>,
     pub(super) fold_background: Option<Hsla>,
     pub(super) accessibility: Option<InputAccessibility>,
@@ -1068,6 +1072,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             mask_pattern_set: false,
             editor_style: InputEditorStyle::default(),
             projected_editor_style: InputEditorStyle::default(),
+            caret_height: None,
+            dim_when_disabled: true,
             fold_placeholder_renderer: None,
             fold_background: None,
             accessibility: None,
@@ -1166,6 +1172,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub fn set_editor_style(&mut self, style: InputEditorStyle) {
         self.editor_style = style.clone();
         self.projected_editor_style = style;
+    }
+
+    /// Sets the caret height, centered on each line and capped at the line
+    /// height. Browsers draw the caret as tall as the font (its ascent plus
+    /// descent), not the line: a field whose line height is its whole height,
+    /// like a CSS `line-height` equal to the input height, would otherwise
+    /// get a caret almost as tall as the field. `None` keeps 85% of the line
+    /// height.
+    pub fn set_caret_height(&mut self, height: Option<Pixels>) {
+        self.caret_height = height;
+    }
+
+    /// Whether a disabled input paints its text, placeholder and colors at
+    /// half opacity (the default). Turn it off when the surrounding control
+    /// already fades as a whole, like a CSS `opacity` on a disabled field;
+    /// otherwise the text is dimmed twice.
+    pub fn set_dim_when_disabled(&mut self, dim: bool) {
+        self.dim_when_disabled = dim;
     }
 
     /// Draws a placeholder right after the text of each folded line, given its
@@ -1468,6 +1492,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.disabled = disabled;
+        // Like a disabled `<input>`, a disabled field leaves the tab order.
+        self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         if disabled {
             M::hide_context_menu(self, cx);
             M::clear_inline_completion(self, cx);
