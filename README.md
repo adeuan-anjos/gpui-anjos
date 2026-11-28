@@ -45,6 +45,31 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
      `set_dim_when_disabled(false)` para não esmaecer o texto duas vezes
      quando o campo inteiro já fica translúcido; campo desabilitado sai da
      ordem do Tab.
+  6. **Rolagem aninhada sem engolir o evento**: o contêiner que andou marca o
+     evento como consumido (`Window::scroll_consumed`) em vez de parar a
+     propagação, então os `on_scroll` do próprio elemento e dos de fora
+     continuam rodando; `List` também respeita a marca.
+  7. **Anéis como no CSS**: sombra com `spread` e sem desfoque nem
+     deslocamento vira borda oca, com o raio crescido pelo `spread`
+     (css-backgrounds-3). Antes, o anel ficava com o raio do elemento e
+     pintava por dentro de fundos translúcidos.
+  8. **`img`, espera do substituto**: `StyledImage::loading_delay` (padrão 200
+     ms; zero mostra o `with_loading` desde o primeiro quadro).
+  9. **`gpui-base`, margem dos popups**: `Popup::margin`/`Popover::margin`
+     (padrão 8 px) para usar o `collisionPadding` de 5 px do Base UI.
+  10. **Rolagem suave da roda** (`smooth_wheel_scroll()`, opcional por
+      contêiner): porte da `ScrollOffsetAnimationCurve` do Chromium. Cada
+      clique anda 100/3 px por linha (100 px com as 3 linhas do Windows, como
+      no Chrome) numa curva ease-in-out de 100–200 ms conforme a distância;
+      cliques no meio da animação continuam dela, mantendo a velocidade.
+      Touchpad (deltas precisos) continua imediato. Antes, cada clique
+      saltava 3 × altura da linha (~78 px) num único quadro. Vale também para
+      `List::smooth_wheel_scroll()` (a animação anda em passos relativos, então
+      itens medidos no meio dela não a atrapalham). Para teclado,
+      `ScrollHandle::animate_offset_to(destino, ScrollAnimationKind::Keyboard, cx)`
+      usa a mesma curva com 150 ms fixos (`kConstant` do Chromium), e
+      `ScrollHandle::target_offset()` dá o destino da animação em curso, para
+      teclas seguidas somarem; `set_offset` cancela a animação.
 
 ## Fazer uma correção nova
 
