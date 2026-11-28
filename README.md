@@ -19,8 +19,9 @@ gpui-pre-windows = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch 
 
 O commit usado fica gravado no `Cargo.lock`. Depois de enviar uma correção
 nova, atualize os projetos com `cargo update -p gpui-pre -p gpui-pre-windows`.
-Como o repositório é privado, o Cargo baixa com o `git` do sistema
-(`net.git-fetch-with-cli = true` no `.cargo/config.toml` dos projetos).
+O repositório é privado: o Cargo usa as credenciais do Git do Windows (Git
+Credential Manager). Se o `git` funciona e o Cargo não, acrescente
+`[net] git-fetch-with-cli = true` ao `.cargo/config.toml` do projeto.
 
 ## Como o histórico está organizado
 
