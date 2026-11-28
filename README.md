@@ -35,6 +35,9 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
      por padrão (o GPUI o desligava ao montar a `IDWriteTypography`).
   3. **Texto**: largura sem arredondar para pixel lógico (o Taffy já arredonda
      para pixel físico).
+  4. **Rolagem aninhada**: a roda do mouse rola só o contêiner mais interno
+     que ainda pode andar; no fim dele, o evento segue para os de fora, como
+     no navegador. Antes, todos os contêineres sob o ponteiro rolavam juntos.
 
 ## Fazer uma correção nova
 
