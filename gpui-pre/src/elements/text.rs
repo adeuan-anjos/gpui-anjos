@@ -739,6 +739,13 @@ impl TextLayout {
                     });
                     return Size::default();
                 };
+                // Balancing changes only where the lines break: the box keeps the
+                // width of the unbalanced text, as in browsers (a `w-fit` tooltip
+                // stays as wide as its available width allows).
+                let unbalanced_width = lines
+                    .iter()
+                    .map(|line| line.size(line_height).width)
+                    .fold(Pixels::ZERO, Pixels::max);
                 let lines = match (balance_text, wrap_width) {
                     (Some(text), Some(width)) if text_style.line_clamp.is_none() => {
                         balance_lines(window, text, font_size, &runs, width, lines)
@@ -756,6 +763,7 @@ impl TextLayout {
                     // 200%) to every text element.
                     size.width = size.width.max(line_size.width);
                 }
+                size.width = size.width.max(unbalanced_width);
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
                     lines,
