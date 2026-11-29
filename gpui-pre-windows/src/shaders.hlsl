@@ -879,12 +879,20 @@ float4 opaque_quad_fragment(OpaqueQuadFragmentInput input): SV_Target {
 struct Shadow {
     uint order;
     float blur_radius;
+    // The area the shadow paints: the blurred extent of a drop shadow, or the element
+    // that an inset shadow is clipped to.
     Bounds bounds;
+    // Corner radii of `element_bounds`.
     Corners corner_radii;
     Bounds content_mask;
     Hsla color;
+    // The shape that is blurred: the silhouette of a drop shadow, or the hole of an
+    // inset shadow.
     Bounds shape_bounds;
     Corners shape_corner_radii;
+    // The element's border box: an inset shadow paints only inside it, a drop shadow
+    // only outside it, as CSS clips box shadows.
+    Bounds element_bounds;
     uint inset;
     uint pad; // align to 8 bytes
 };
@@ -993,12 +1001,16 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         alpha = blurred_rounded_rect(input.position.xy - center, input.blur);
     }
 
+    // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0,
+    // the same coverage as the element's background quad.
+    float element_distance = quad_sdf(input.position.xy, shadow.element_bounds, shadow.corner_radii);
     if (shadow.inset != 0u) {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
-        // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
-        alpha = 1.0 - alpha;
-        float element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-        alpha *= saturate(0.5 - element_distance);
+        alpha = (1.0 - alpha) * saturate(0.5 - element_distance);
+    } else {
+        // The drop shadow is clipped to the outside of the element, so a translucent
+        // background does not show it through.
+        alpha *= saturate(0.5 + element_distance);
     }
 
     return input.color * float4(1., 1., 1., alpha);
