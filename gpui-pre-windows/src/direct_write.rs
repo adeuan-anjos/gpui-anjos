@@ -823,11 +823,32 @@ impl DirectWriteState {
         })
     }
 
+    /// The emoji drawn from its COLRv1 paint tree, when the font has one and
+    /// Direct2D can draw it.
+    fn paint_glyph(
+        &self,
+        components: &DirectWriteComponents,
+        params: &RenderGlyphParams,
+    ) -> Option<std::rc::Rc<paint_glyph::PaintGlyphImage>> {
+        if !params.is_emoji {
+            return None;
+        }
+        self.with_glyph_run(params, |glyph_run, origin| {
+            paint_glyph::paint_glyph(&components.factory, params, glyph_run, origin)
+        })
+        .context("Failed to draw a COLRv1 glyph")
+        .log_err()
+        .flatten()
+    }
+
     fn raster_bounds(
         &self,
         components: &DirectWriteComponents,
         params: &RenderGlyphParams,
     ) -> Result<Bounds<DevicePixels>> {
+        if let Some(image) = self.paint_glyph(components, params) {
+            return Ok(image.bounds);
+        }
         let color_layers = if params.is_emoji {
             self.color_layers(components, params)
                 .context("Failed to measure color glyph layers")
@@ -888,7 +909,9 @@ impl DirectWriteState {
         }
 
         let bitmap_data = if params.is_emoji {
-            if let Ok(color) = self.rasterize_color(components, params, glyph_bounds) {
+            if let Some(image) = self.paint_glyph(components, params) {
+                image.straight_bgra(glyph_bounds)
+            } else if let Ok(color) = self.rasterize_color(components, params, glyph_bounds) {
                 color
             } else {
                 let monochrome = self.rasterize_monochrome(components, params, glyph_bounds)?;
@@ -1700,8 +1723,8 @@ unsafe fn instantiate_variations(
     Vec<DWRITE_FONT_AXIS_VALUE>,
     Option<(f32, f32)>,
 )> {
-    let resource = unsafe { font_face.cast::<IDWriteFontFace5>().ok()?.GetFontResource() }
-        .log_err()?;
+    let resource =
+        unsafe { font_face.cast::<IDWriteFontFace5>().ok()?.GetFontResource() }.log_err()?;
     let count = unsafe { resource.GetFontAxisCount() } as usize;
     if count == 0 {
         return None;
@@ -1956,6 +1979,279 @@ fn is_line_separator(character: char) -> bool {
     matches!(character, '\u{2028}' | '\u{2029}')
 }
 
+/// COLRv1 color glyphs (`COLR` version 1: a paint tree with gradients,
+/// transforms and composition), drawn by Direct2D.
+///
+/// The layered path above only understands COLRv0 (flat colored layers).
+/// Segoe UI Emoji on Windows 11 carries both: the v0 layers are the flat
+/// fallback, and the v1 paint tree is the shaded emoji that browsers draw.
+/// `ID2D1DeviceContext7::DrawPaintGlyphRun` exists from Windows 11; without it
+/// (or without COM on the thread) this returns `None` and the caller keeps the
+/// COLRv0 path.
+mod paint_glyph {
+    use std::{cell::RefCell, rc::Rc};
+
+    use anyhow::Result;
+    use gpui::{Bounds, DevicePixels, RenderGlyphParams, point, size};
+    use windows::{
+        Win32::{
+            Foundation::DWRITE_E_NOCOLOR,
+            Graphics::{
+                Direct2D::{Common::*, *},
+                DirectWrite::*,
+                Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                Imaging::*,
+            },
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        },
+        core::Interface,
+    };
+    use windows_numerics::Vector2;
+
+    /// Direct2D and WIC factories of the current thread.
+    struct Painter {
+        d2d: ID2D1Factory1,
+        wic: IWICImagingFactory,
+        feature_level: DWRITE_PAINT_FEATURE_LEVEL,
+    }
+
+    impl Painter {
+        fn new() -> Result<Self> {
+            unsafe {
+                let d2d: ID2D1Factory1 =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+                let wic: IWICImagingFactory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+                let mut painter = Self {
+                    d2d,
+                    wic,
+                    feature_level: DWRITE_PAINT_FEATURE_LEVEL_NONE,
+                };
+                let (_, context) = painter.target(1, 1)?;
+                painter.feature_level = context.GetPaintFeatureLevel();
+                anyhow::ensure!(
+                    painter.feature_level != DWRITE_PAINT_FEATURE_LEVEL_NONE,
+                    "Direct2D draws no paint glyphs"
+                );
+                Ok(painter)
+            }
+        }
+
+        /// A software render target over a premultiplied BGRA bitmap.
+        fn target(&self, width: u32, height: u32) -> Result<(IWICBitmap, ID2D1DeviceContext7)> {
+            unsafe {
+                let bitmap = self.wic.CreateBitmap(
+                    width,
+                    height,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapCacheOnDemand,
+                )?;
+                let properties = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+                };
+                let target = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &properties)?;
+                Ok((bitmap, target.cast()?))
+            }
+        }
+    }
+
+    /// The ink of one paint glyph.
+    pub(super) struct PaintGlyphImage {
+        /// Pixel box of the ink, relative to the glyph origin (like
+        /// `GetAlphaTextureBounds`).
+        pub(super) bounds: Bounds<DevicePixels>,
+        /// Premultiplied BGRA rows of `bounds`.
+        pixels: Vec<u8>,
+    }
+
+    impl PaintGlyphImage {
+        /// The pixels inside `area` as straight (not premultiplied) BGRA,
+        /// what the atlas expects from color glyphs.
+        pub(super) fn straight_bgra(&self, area: Bounds<DevicePixels>) -> Vec<u8> {
+            let width = area.size.width.0.max(0) as usize;
+            let height = area.size.height.0.max(0) as usize;
+            let mut out = vec![0u8; width * height * 4];
+            let source_width = self.bounds.size.width.0 as usize;
+            for y in 0..height {
+                let source_y = area.origin.y.0 + y as i32 - self.bounds.origin.y.0;
+                if source_y < 0 || source_y >= self.bounds.size.height.0 {
+                    continue;
+                }
+                for x in 0..width {
+                    let source_x = area.origin.x.0 + x as i32 - self.bounds.origin.x.0;
+                    if source_x < 0 || source_x >= self.bounds.size.width.0 {
+                        continue;
+                    }
+                    let source = (source_y as usize * source_width + source_x as usize) * 4;
+                    let target = (y * width + x) * 4;
+                    let alpha = self.pixels[source + 3] as u32;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    for channel in 0..3 {
+                        let value = self.pixels[source + channel] as u32;
+                        out[target + channel] = ((value * 255 + alpha / 2) / alpha).min(255) as u8;
+                    }
+                    out[target + 3] = alpha as u8;
+                }
+            }
+            out
+        }
+    }
+
+    type LastGlyph = Option<(RenderGlyphParams, Option<Rc<PaintGlyphImage>>)>;
+
+    thread_local! {
+        /// `None` until first use; `Some(None)` when Direct2D can't draw
+        /// paint glyphs here.
+        static PAINTER: RefCell<Option<Option<Painter>>> = const { RefCell::new(None) };
+        /// The last glyph drawn: the atlas asks for the bounds and then for
+        /// the pixels of the same glyph.
+        static LAST: RefCell<LastGlyph> = const { RefCell::new(None) };
+    }
+
+    /// Draws `glyph_run` (one glyph, at `origin`) when it has a COLRv1 paint
+    /// tree. `Ok(None)` means "use the COLRv0 path".
+    pub(super) fn paint_glyph(
+        factory: &IDWriteFactory5,
+        params: &RenderGlyphParams,
+        glyph_run: &DWRITE_GLYPH_RUN,
+        origin: Vector2,
+    ) -> Result<Option<Rc<PaintGlyphImage>>> {
+        if let Some(image) = LAST.with_borrow(|last| {
+            last.as_ref()
+                .filter(|(last_params, _)| last_params == params)
+                .map(|(_, image)| image.clone())
+        }) {
+            return Ok(image);
+        }
+        let image = PAINTER.with_borrow_mut(|painter| {
+            let painter = painter.get_or_insert_with(|| {
+                Painter::new()
+                    .inspect_err(|error| log::info!("COLRv1 emoji unavailable: {error:#}"))
+                    .ok()
+            });
+            match painter {
+                Some(painter) => draw(painter, factory, glyph_run, origin),
+                None => Ok(None),
+            }
+        })?;
+        let image = image.map(Rc::new);
+        LAST.set(Some((params.clone(), image.clone())));
+        Ok(image)
+    }
+
+    fn draw(
+        painter: &Painter,
+        factory: &IDWriteFactory5,
+        glyph_run: &DWRITE_GLYPH_RUN,
+        origin: Vector2,
+    ) -> Result<Option<PaintGlyphImage>> {
+        let Ok(factory) = factory.cast::<IDWriteFactory8>() else {
+            return Ok(None);
+        };
+        let runs = match unsafe {
+            factory.TranslateColorGlyphRun(
+                origin,
+                glyph_run,
+                None,
+                DWRITE_GLYPH_IMAGE_FORMATS_COLR_PAINT_TREE,
+                painter.feature_level,
+                DWRITE_MEASURING_MODE_NATURAL,
+                None,
+                0,
+            )
+        } {
+            Ok(runs) => runs,
+            Err(error) if error.code() == DWRITE_E_NOCOLOR => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+
+        // A canvas with room for any glyph drawn at this size: one em to
+        // the left and below the baseline, two above it.
+        let em = glyph_run.fontEmSize;
+        let left = (-em).floor() as i32;
+        let top = (-2.0 * em).floor() as i32;
+        let width = (3.0 * em).ceil().clamp(1.0, 4096.0) as u32;
+        let height = (3.0 * em).ceil().clamp(1.0, 4096.0) as u32;
+        let (bitmap, context) = painter.target(width, height)?;
+        unsafe {
+            context.BeginDraw();
+            context.Clear(None);
+            context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let mut drawn = false;
+            while runs.MoveNext()?.as_bool() {
+                let run = &*runs.GetCurrentRun()?;
+                if run.glyphImageFormat != DWRITE_GLYPH_IMAGE_FORMATS_COLR_PAINT_TREE {
+                    // Plain outlines mixed in: leave the glyph to the old path.
+                    let _ = context.EndDraw(None, None);
+                    return Ok(None);
+                }
+                context.DrawPaintGlyphRun(
+                    Vector2::new(
+                        run.Base.baselineOriginX - left as f32,
+                        run.Base.baselineOriginY - top as f32,
+                    ),
+                    &run.Base.glyphRun,
+                    None::<&ID2D1Brush>,
+                    0,
+                    run.measuringMode,
+                );
+                drawn = true;
+            }
+            context.EndDraw(None, None)?;
+            if !drawn {
+                return Ok(None);
+            }
+        }
+
+        let stride = width as usize * 4;
+        let mut canvas = vec![0u8; stride * height as usize];
+        unsafe { bitmap.CopyPixels(std::ptr::null(), stride as u32, &mut canvas)? };
+
+        // The box of the ink.
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (usize::MAX, usize::MAX, 0, 0);
+        for (y, row) in canvas.chunks_exact(stride).enumerate() {
+            for (x, pixel) in row.chunks_exact(4).enumerate() {
+                if pixel[3] != 0 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x + 1);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y + 1);
+                }
+            }
+        }
+        if min_x >= max_x {
+            return Ok(None);
+        }
+        let mut pixels = Vec::with_capacity((max_x - min_x) * (max_y - min_y) * 4);
+        for row in canvas.chunks_exact(stride).take(max_y).skip(min_y) {
+            pixels.extend_from_slice(&row[min_x * 4..max_x * 4]);
+        }
+        Ok(Some(PaintGlyphImage {
+            bounds: Bounds {
+                origin: point(
+                    DevicePixels(left + min_x as i32),
+                    DevicePixels(top + min_y as i32),
+                ),
+                size: size(
+                    DevicePixels((max_x - min_x) as i32),
+                    DevicePixels((max_y - min_y) as i32),
+                ),
+            },
+            pixels,
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::DirectWriteTextSystem;
@@ -1964,6 +2260,59 @@ mod tests {
     use gpui::{Font, FontWeight, PlatformTextSystem, TextRun, TextSystem, WindowTextSystem, px};
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+    /// Segoe UI Emoji on Windows 11 has a COLRv1 paint tree: the thumbs up
+    /// comes out shaded (many tones of yellow), not in the few flat colors
+    /// of its COLRv0 layers.
+    #[test]
+    fn colr_v1_emoji_is_shaded() -> Result<()> {
+        // WIC needs COM on the thread, as on the GPUI main thread.
+        unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+            .ok()?
+        };
+        let text_system = DirectWriteTextSystem::new()?;
+        let font = Font {
+            family: "Segoe UI Emoji".into(),
+            ..Default::default()
+        };
+        let font_id = text_system.font_id(&font)?;
+        let glyph_id = text_system
+            .glyph_for_char(font_id, '\u{1F44D}')
+            .expect("the font has the thumbs up");
+        let params = gpui::RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size: px(16.0),
+            subpixel_variant: Default::default(),
+            scale_factor: 2.0,
+            is_emoji: true,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let has_paint_glyph = text_system
+            .state
+            .read()
+            .paint_glyph(&text_system.components, &params)
+            .is_some();
+        if !has_paint_glyph {
+            // Before Windows 11 Direct2D draws no paint glyphs.
+            return Ok(());
+        }
+        let bounds = text_system.glyph_raster_bounds(&params)?;
+        assert!(bounds.size.width.0 > 20 && bounds.size.height.0 > 20);
+        let (_, pixels) = text_system.rasterize_glyph(&params, bounds)?;
+        let tones: std::collections::HashSet<[u8; 3]> = pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] == 255)
+            .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect();
+        assert!(tones.len() > 100, "only {} opaque colors", tones.len());
+        Ok(())
+    }
 
     #[test]
     fn tabs_preserve_native_advances_and_cursor() -> Result<()> {

@@ -120,6 +120,13 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       dele (CSS Backgrounds 3). Os shaders recebiam o raio como desvio padrão:
       toda sombra com desfoque saía duas vezes mais espalhada que no
       navegador (a `shadow-xs` de um botão, 2 px, ia até 6 px do lado).
+  24. **Emojis coloridos COLRv1**: no Windows 11, um emoji com árvore de pintura
+      COLRv1 (a Segoe UI Emoji tem; degradês, o visual "3D" do Chrome) é
+      desenhado pelo Direct2D (`ID2D1DeviceContext7::DrawPaintGlyphRun`, alvo
+      WIC em software) em vez das camadas planas do COLRv0. Sem essa interface
+      (Windows 10) ou sem COM na thread, fica o caminho COLRv0 de antes.
+      Medido no seletor de reação do chat do coss: os emojis 👍 ❤️ deixaram de
+      acusar diferença contra o Chrome nos temas escuro e claro.
   27. **`gpui-base`, gatilho fecha o Popover aberto**: apertar o gatilho com o
       popover aberto o fecha (aperto fora do conteúdo) e o clique desse mesmo
       aperto não o abre de novo. Antes, o quadro desenhado entre apertar e
