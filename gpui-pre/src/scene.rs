@@ -43,9 +43,10 @@ struct Layer {
     bounds: Bounds<ScaledPixels>,
     max_kind: PrimitiveKind,
     max_shared_kind: PrimitiveKind,
-    /// Whether a native view was painted in the layer, which then can't be
-    /// drawn as one: what was painted after the view has to cover it.
-    has_native_view: bool,
+    /// Whether a native view or a backdrop blur was painted in the layer,
+    /// which then can't be drawn as one: what was painted after it has to
+    /// cover it (and a backdrop blur only sees what was painted before it).
+    has_barrier: bool,
 }
 
 #[derive(Default)]
@@ -64,6 +65,11 @@ pub struct Scene {
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
+    /// `backdrop-filter: blur()` regions, sorted by order. They don't take
+    /// part in [`Self::batches`]: a renderer that implements them walks
+    /// [`Self::batches_with_backdrop_blurs`] instead, and one that doesn't
+    /// draws the scene as if they weren't there.
+    pub backdrop_blurs: Vec<BackdropBlur>,
     animations: Vec<SpriteAnimation>,
 }
 
@@ -83,6 +89,7 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.native_views.clear();
+        self.backdrop_blurs.clear();
         self.animations.clear();
     }
 
@@ -138,8 +145,8 @@ impl Scene {
             primitives: SmallVec::new(),
             bounds: Bounds::default(),
             max_kind: PrimitiveKind::Shadow,
-            max_shared_kind: PrimitiveKind::NativeView,
-            has_native_view: false,
+            max_shared_kind: PrimitiveKind::BackdropBlur,
+            has_barrier: false,
         });
         self.paint_operations.push(PaintOperation::StartLayer);
     }
@@ -158,8 +165,8 @@ impl Scene {
         if layer.primitives.is_empty() {
             return;
         }
-        if layer.has_native_view {
-            self.insert_layer_around_native_views(layer);
+        if layer.has_barrier {
+            self.insert_layer_around_barriers(layer);
             return;
         }
         let order =
@@ -173,20 +180,21 @@ impl Scene {
         }
     }
 
-    /// Inserts a layer that a native view was painted in.
+    /// Inserts a layer that a native view or a backdrop blur was painted in.
     ///
     /// A layer's primitives share one place in the drawing order, where they
     /// are drawn by kind and not in the order they were painted. A native
-    /// view erases what is drawn before it, so the layer is inserted in parts:
-    /// what was painted before each view, the view, and what was painted after.
-    fn insert_layer_around_native_views(&mut self, layer: Layer) {
+    /// view erases what is drawn before it, and a backdrop blur reads it, so
+    /// the layer is inserted in parts: what was painted before each of them,
+    /// the view or blur, and what was painted after.
+    fn insert_layer_around_barriers(&mut self, layer: Layer) {
         let mut part = Vec::new();
         for index in layer.primitives.into_iter().flatten() {
             let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
                 continue;
             };
             let primitive = primitive.clone();
-            if primitive.kind() == PrimitiveKind::NativeView {
+            if primitive.kind().is_barrier() {
                 self.insert_layer_part(std::mem::take(&mut part));
                 self.insert_layer_part(vec![primitive]);
             } else {
@@ -202,7 +210,7 @@ impl Scene {
         };
         let mut bounds = first.clipped_bounds();
         let mut max_kind = PrimitiveKind::Shadow;
-        let mut max_shared_kind = PrimitiveKind::NativeView;
+        let mut max_shared_kind = PrimitiveKind::BackdropBlur;
         for primitive in &primitives {
             let kind = primitive.kind();
             bounds = bounds.join(&primitive.clipped_bounds());
@@ -235,7 +243,7 @@ impl Scene {
             layer.bounds = layer.bounds.join(&clipped_bounds);
             layer.max_kind = layer.max_kind.max(kind);
             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
+            layer.has_barrier |= kind.is_barrier();
             let index = self.paint_operations.len();
             match layer.primitives.last_mut() {
                 Some(range) if range.end == index => range.end += 1,
@@ -280,6 +288,9 @@ impl Scene {
                 order,
                 ..native_view
             }),
+            Primitive::BackdropBlur(blur) => {
+                self.backdrop_blurs.push(BackdropBlur { order, ..blur })
+            }
         }
     }
 
@@ -322,6 +333,7 @@ impl Scene {
         self.surfaces.sort_by_key(|surface| surface.order);
         self.native_views
             .sort_by_key(|native_view| native_view.order);
+        self.backdrop_blurs.sort_by_key(|blur| blur.order);
         self.keep_first_painted_native_views();
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
@@ -370,6 +382,24 @@ impl Scene {
         allow(dead_code)
     )]
     pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
+        self.batch_iterator(false).filter_map(|batch| match batch {
+            SceneBatch::Primitives(batch) => Some(batch),
+            SceneBatch::BackdropBlurs(_) => None,
+        })
+    }
+
+    /// The same batches as [`Self::batches`], with the backdrop blurs in
+    /// their place in the drawing order: each [`SceneBatch::BackdropBlurs`]
+    /// comes after everything it has to blur and before everything painted
+    /// over it, and the primitive batches are split around it.
+    ///
+    /// Only for renderers that implement `backdrop-filter: blur()` (DirectX
+    /// for now); the others use [`Self::batches`] and draw no blur.
+    pub fn batches_with_backdrop_blurs(&self) -> impl Iterator<Item = SceneBatch> + '_ {
+        self.batch_iterator(true)
+    }
+
+    fn batch_iterator(&self, with_backdrop_blurs: bool) -> BatchIterator<'_> {
         BatchIterator {
             shadows_start: 0,
             shadows_iter: self.shadows.iter().peekable(),
@@ -389,6 +419,8 @@ impl Scene {
             surfaces_iter: self.surfaces.iter().peekable(),
             native_views_start: 0,
             native_views_iter: self.native_views.iter().peekable(),
+            backdrop_blurs_start: 0,
+            backdrop_blurs_iter: with_backdrop_blurs.then(|| self.backdrop_blurs.iter().peekable()),
         }
     }
 }
@@ -463,9 +495,17 @@ pub(crate) enum PrimitiveKind {
     PolychromeSprite,
     Surface,
     NativeView,
+    /// Last: everything sharing its draw order is drawn before it, and
+    /// nothing painted over it can share its order.
+    BackdropBlur,
 }
 
 impl PrimitiveKind {
+    /// Whether a layer has to be split around primitives of this kind.
+    fn is_barrier(self) -> bool {
+        matches!(self, Self::NativeView | Self::BackdropBlur)
+    }
+
     /// We guarantee that overlapping primitives are drawn in paint order.
     /// But, to improve GPU draw batching, the renderer sorts primitives that
     /// share a draw order by kind, then by atlas texture, and only then in
@@ -500,6 +540,7 @@ pub enum Primitive {
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
     NativeView(PaintNativeView),
+    BackdropBlur(BackdropBlur),
 }
 
 #[expect(missing_docs)]
@@ -515,6 +556,7 @@ impl Primitive {
             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
             Primitive::Surface(_) => PrimitiveKind::Surface,
             Primitive::NativeView(_) => PrimitiveKind::NativeView,
+            Primitive::BackdropBlur(_) => PrimitiveKind::BackdropBlur,
         }
     }
 
@@ -529,6 +571,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
             Primitive::NativeView(native_view) => &native_view.bounds,
+            Primitive::BackdropBlur(blur) => &blur.bounds,
         }
     }
 
@@ -557,6 +600,7 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
             Primitive::NativeView(native_view) => &native_view.content_mask,
+            Primitive::BackdropBlur(blur) => &blur.content_mask,
         }
     }
 }
@@ -587,10 +631,13 @@ struct BatchIterator<'a> {
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
     native_views_start: usize,
     native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
+    backdrop_blurs_start: usize,
+    /// `None` when the renderer doesn't draw backdrop blurs.
+    backdrop_blurs_iter: Option<Peekable<slice::Iter<'a, BackdropBlur>>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
-    type Item = PrimitiveBatch;
+    type Item = SceneBatch;
 
     fn next(&mut self) -> Option<Self::Item> {
         let mut orders_and_kinds = [
@@ -629,6 +676,12 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .map(|native_view| native_view.order),
                 PrimitiveKind::NativeView,
             ),
+            (
+                self.backdrop_blurs_iter
+                    .as_mut()
+                    .and_then(|iter| iter.peek().map(|blur| blur.order)),
+                PrimitiveKind::BackdropBlur,
+            ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
 
@@ -653,7 +706,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                     shadows_end += 1;
                 }
                 self.shadows_start = shadows_end;
-                Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
+                Some(SceneBatch::Primitives(PrimitiveBatch::Shadows(
+                    shadows_start..shadows_end,
+                )))
             }
             PrimitiveKind::Quad => {
                 let quads_start = self.quads_start;
@@ -667,7 +722,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                     quads_end += 1;
                 }
                 self.quads_start = quads_end;
-                Some(PrimitiveBatch::Quads(quads_start..quads_end))
+                Some(SceneBatch::Primitives(PrimitiveBatch::Quads(
+                    quads_start..quads_end,
+                )))
             }
             PrimitiveKind::Path => {
                 let paths_start = self.paths_start;
@@ -681,7 +738,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                     paths_end += 1;
                 }
                 self.paths_start = paths_end;
-                Some(PrimitiveBatch::Paths(paths_start..paths_end))
+                Some(SceneBatch::Primitives(PrimitiveBatch::Paths(
+                    paths_start..paths_end,
+                )))
             }
             PrimitiveKind::Underline => {
                 let underlines_start = self.underlines_start;
@@ -695,7 +754,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                     underlines_end += 1;
                 }
                 self.underlines_start = underlines_end;
-                Some(PrimitiveBatch::Underlines(underlines_start..underlines_end))
+                Some(SceneBatch::Primitives(PrimitiveBatch::Underlines(
+                    underlines_start..underlines_end,
+                )))
             }
             PrimitiveKind::MonochromeSprite => {
                 let texture_id = self.monochrome_sprites_iter.peek().unwrap().tile.texture_id;
@@ -713,10 +774,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprites_end += 1;
                 }
                 self.monochrome_sprites_start = sprites_end;
-                Some(PrimitiveBatch::MonochromeSprites {
+                Some(SceneBatch::Primitives(PrimitiveBatch::MonochromeSprites {
                     texture_id,
                     range: sprites_start..sprites_end,
-                })
+                }))
             }
             PrimitiveKind::SubpixelSprite => {
                 let texture_id = self.subpixel_sprites_iter.peek().unwrap().tile.texture_id;
@@ -734,10 +795,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprites_end += 1;
                 }
                 self.subpixel_sprites_start = sprites_end;
-                Some(PrimitiveBatch::SubpixelSprites {
+                Some(SceneBatch::Primitives(PrimitiveBatch::SubpixelSprites {
                     texture_id,
                     range: sprites_start..sprites_end,
-                })
+                }))
             }
             PrimitiveKind::PolychromeSprite => {
                 let texture_id = self.polychrome_sprites_iter.peek().unwrap().tile.texture_id;
@@ -755,10 +816,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprites_end += 1;
                 }
                 self.polychrome_sprites_start = sprites_end;
-                Some(PrimitiveBatch::PolychromeSprites {
+                Some(SceneBatch::Primitives(PrimitiveBatch::PolychromeSprites {
                     texture_id,
                     range: sprites_start..sprites_end,
-                })
+                }))
             }
             PrimitiveKind::Surface => {
                 let surfaces_start = self.surfaces_start;
@@ -772,7 +833,23 @@ impl<'a> Iterator for BatchIterator<'a> {
                     surfaces_end += 1;
                 }
                 self.surfaces_start = surfaces_end;
-                Some(PrimitiveBatch::Surfaces(surfaces_start..surfaces_end))
+                Some(SceneBatch::Primitives(PrimitiveBatch::Surfaces(
+                    surfaces_start..surfaces_end,
+                )))
+            }
+            PrimitiveKind::BackdropBlur => {
+                let iter = self.backdrop_blurs_iter.as_mut()?;
+                let blurs_start = self.backdrop_blurs_start;
+                let mut blurs_end = blurs_start + 1;
+                iter.next();
+                while iter
+                    .next_if(|blur| (blur.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    blurs_end += 1;
+                }
+                self.backdrop_blurs_start = blurs_end;
+                Some(SceneBatch::BackdropBlurs(blurs_start..blurs_end))
             }
             PrimitiveKind::NativeView => {
                 let native_views_start = self.native_views_start;
@@ -786,9 +863,9 @@ impl<'a> Iterator for BatchIterator<'a> {
                     native_views_end += 1;
                 }
                 self.native_views_start = native_views_end;
-                Some(PrimitiveBatch::NativeViews(
+                Some(SceneBatch::Primitives(PrimitiveBatch::NativeViews(
                     native_views_start..native_views_end,
-                ))
+                )))
             }
         }
     }
@@ -823,6 +900,17 @@ pub enum PrimitiveBatch {
     },
     Surfaces(Range<usize>),
     NativeViews(Range<usize>),
+}
+
+/// An item of [`Scene::batches_with_backdrop_blurs`].
+#[derive(Debug)]
+pub enum SceneBatch {
+    /// Primitives, as [`Scene::batches`] gives them.
+    Primitives(PrimitiveBatch),
+    /// Backdrop blurs (indices into [`Scene::backdrop_blurs`]) that share a
+    /// draw order. They don't overlap one another, so they can be drawn in
+    /// any order.
+    BackdropBlurs(Range<usize>),
 }
 
 impl PrimitiveBatch {
@@ -1205,6 +1293,41 @@ pub struct PaintNativeView {
 impl From<PaintNativeView> for Primitive {
     fn from(native_view: PaintNativeView) -> Self {
         Primitive::NativeView(native_view)
+    }
+}
+
+/// `backdrop-filter: blur()`: what was drawn before it under `bounds` is
+/// blurred with a gaussian whose standard deviation is `sigma`, and drawn
+/// back clipped to the rounded `bounds` (and `content_mask`), before
+/// whatever is painted after it.
+///
+/// As in Chrome, the blur reads only the backdrop inside `bounds`, mirrored
+/// at its edges. Renderers that don't implement it (all but DirectX for
+/// now) skip it, so the element is drawn over its backdrop unblurred.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct BackdropBlur {
+    /// The blur's position among the scene's other primitives.
+    pub order: DrawOrder,
+    /// The gaussian's standard deviation, in device pixels (the CSS
+    /// `blur()` length).
+    pub sigma: ScaledPixels,
+    /// The element's border box.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The clip applied to the blurred backdrop.
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// The element's corner radii: the blurred backdrop is clipped to them.
+    pub corner_radii: Corners<ScaledPixels>,
+    /// The element's opacity: the blurred backdrop is mixed with the
+    /// unblurred one by it, as the browser does for a translucent element.
+    pub opacity: f32,
+    /// Align to 8 bytes.
+    pub pad: u32,
+}
+
+impl From<BackdropBlur> for Primitive {
+    fn from(blur: BackdropBlur) -> Self {
+        Primitive::BackdropBlur(blur)
     }
 }
 

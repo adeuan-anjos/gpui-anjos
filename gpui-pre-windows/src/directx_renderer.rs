@@ -90,6 +90,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    backdrop_blur: BackdropBlurPipeline,
 }
 
 struct DirectXGlobalElements {
@@ -387,19 +388,44 @@ impl DirectXRenderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
-            let _annotation = annotation.as_ref().map(|annotation| {
-                Annotation::new(
-                    annotation,
-                    HSTRING::from(format!("opaque quads ({})", scene.quads.len())),
-                )
-            });
-            self.draw_opaque_quads(scene.quads.len())?;
+        // The blur textures live only while some element has a backdrop blur.
+        if scene.backdrop_blurs.is_empty() {
+            self.pipelines.backdrop_blur.release_targets();
         }
+
+        // Opaque quads are drawn ahead of the batches, but a backdrop blur
+        // must not see the ones painted over it: they are drawn in segments,
+        // each one ahead of the batches up to the next blur.
+        let opaque_quads_until = |blur: Option<&BackdropBlur>| match blur {
+            Some(blur) => scene.quads.partition_point(|quad| quad.order <= blur.order),
+            None => scene.quads.len(),
+        };
+        let mut opaque_quads_end = opaque_quads_until(scene.backdrop_blurs.first());
+        self.draw_opaque_quads(0..opaque_quads_end, annotation.as_ref())?;
 
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
-        for batch in scene.batches() {
+        for batch in scene.batches_with_backdrop_blurs() {
+            let batch = match batch {
+                SceneBatch::Primitives(batch) => batch,
+                SceneBatch::BackdropBlurs(range) => {
+                    let _annotation = annotation.as_ref().map(|annotation| {
+                        Annotation::new(
+                            annotation,
+                            HSTRING::from(format!("backdrop blurs ({})", range.len())),
+                        )
+                    });
+                    let depth = quad_depth(quad_cursor, depth_scale);
+                    for blur in &scene.backdrop_blurs[range.clone()] {
+                        self.draw_backdrop_blur(blur, depth)?;
+                    }
+                    drop(_annotation);
+                    let end = opaque_quads_until(scene.backdrop_blurs.get(range.end));
+                    self.draw_opaque_quads(opaque_quads_end..end, annotation.as_ref())?;
+                    opaque_quads_end = end;
+                    continue;
+                }
+            };
             let _annotation = annotation
                 .as_ref()
                 .map(|annotation| Annotation::new(annotation, HSTRING::from(batch.label())));
@@ -555,8 +581,22 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    fn draw_opaque_quads(&self, quad_count: usize) -> Result<()> {
+    fn draw_opaque_quads(
+        &self,
+        range: Range<usize>,
+        annotation: Option<&ID3DUserDefinedAnnotation>,
+    ) -> Result<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let _annotation = annotation.map(|annotation| {
+            Annotation::new(
+                annotation,
+                HSTRING::from(format!("opaque quads ({})", range.len())),
+            )
+        });
         let devices = self.devices.as_ref().context("devices missing")?;
+        self.set_viewport_depth_range(0.0, 1.0)?;
         self.pipelines.opaque_quad_pipeline.draw(
             &devices.device_context,
             &self.pipelines.quad_pipeline,
@@ -564,7 +604,38 @@ impl DirectXRenderer {
                 .batch_params_buffer
                 .as_ref()
                 .context("batch params buffer missing")?,
-            quad_count as u32,
+            range.start as u32..range.end as u32,
+        )
+    }
+
+    /// `backdrop-filter: blur()`: copies what is drawn under the blur's
+    /// bounds, blurs it in two passes (after a downsample for large blurs)
+    /// and draws it back clipped to the blur's rounded bounds, at `depth`.
+    fn draw_backdrop_blur(&mut self, blur: &BackdropBlur, depth: f32) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let render_target = resources
+            .render_target
+            .as_ref()
+            .context("render target missing")?;
+        let Some(region) = BackdropBlurRegion::new(blur, self.width, self.height) else {
+            return Ok(());
+        };
+        let viewport = D3D11_VIEWPORT {
+            MinDepth: depth,
+            MaxDepth: depth,
+            ..resources.viewport
+        };
+        self.pipelines.backdrop_blur.draw(
+            &devices.device,
+            &devices.device_context,
+            render_target,
+            resources.render_target_view.as_ref(),
+            resources.depth_stencil_view.as_ref(),
+            &viewport,
+            &self.globals.global_params_buffer,
+            blur,
+            &region,
         )
     }
 
@@ -1014,6 +1085,7 @@ impl DirectXRenderPipelines {
             create_blend_state(device)?,
         )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+        let backdrop_blur = BackdropBlurPipeline::new(device)?;
 
         Ok(Self {
             shadow_pipeline,
@@ -1026,6 +1098,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            backdrop_blur,
         })
     }
 }
@@ -1295,22 +1368,23 @@ impl OpaqueQuadPipeline {
         })
     }
 
-    /// Draws every quad, last first. The vertex shader drops all but opaque
-    /// rectangles.
+    /// Draws the quads in `range`, last first. The vertex shader drops all
+    /// but opaque rectangles.
     fn draw(
         &self,
         device_context: &ID3D11DeviceContext,
         quad_pipeline: &PipelineState<Quad>,
         batch_params_buffer: &ID3D11Buffer,
-        quad_count: u32,
+        range: Range<u32>,
     ) -> Result<()> {
-        if quad_count == 0 {
+        if range.is_empty() {
             return Ok(());
         }
-        quad_pipeline.ensure_range(0, quad_count)?;
+        quad_pipeline.ensure_range(0, range.end)?;
+        let quad_count = range.end - range.start;
         // Drawing front to back lets the depth test skip pixels that a later
         // quad already covers.
-        update_batch_start(device_context, batch_params_buffer, quad_count - 1)?;
+        update_batch_start(device_context, batch_params_buffer, range.end - 1)?;
         set_pipeline_state(
             device_context,
             slice::from_ref(&quad_pipeline.instances.view),
@@ -1321,6 +1395,432 @@ impl OpaqueQuadPipeline {
             &self.depth_stencil_state,
         );
         unsafe { device_context.DrawInstanced(4, quad_count, 0, 0) };
+        Ok(())
+    }
+}
+
+/// Bilinear taps (pairs of texels) in [`BackdropBlurParams::taps`]; the
+/// center tap plus 63 pairs reach 126 texels from the center.
+const BACKDROP_BLUR_MAX_TAPS: usize = 64;
+
+/// Largest standard deviation, in texels, that the gaussian passes blur
+/// directly (its 3σ reach fits the taps). A larger blur runs on a copy
+/// downsampled by a power of two, as Skia does, and is upsampled with
+/// bilinear filtering when drawn back.
+const BACKDROP_BLUR_MAX_PASS_SIGMA: f32 = 32.0;
+
+/// `BackdropBlurParams` in `shaders.hlsl`.
+#[derive(Clone, Copy)]
+#[repr(C, align(16))]
+struct BackdropBlurParams {
+    source_size: [f32; 2],
+    source_extent: [f32; 2],
+    direction: [f32; 2],
+    tap_count: u32,
+    downsample: f32,
+    bounds: [f32; 4],
+    clip: [f32; 4],
+    corner_radii: [f32; 4],
+    region_origin: [f32; 2],
+    opacity: f32,
+    _pad: f32,
+    taps: [[f32; 4]; BACKDROP_BLUR_MAX_TAPS],
+}
+
+impl BackdropBlurParams {
+    const ZERO: Self = Self {
+        source_size: [0.; 2],
+        source_extent: [0.; 2],
+        direction: [0.; 2],
+        tap_count: 0,
+        downsample: 1.,
+        bounds: [0.; 4],
+        clip: [0.; 4],
+        corner_radii: [0.; 4],
+        region_origin: [0.; 2],
+        opacity: 0.,
+        _pad: 0.,
+        taps: [[0.; 4]; BACKDROP_BLUR_MAX_TAPS],
+    };
+
+    /// A normalized gaussian of standard deviation `sigma` texels, cut at
+    /// 3σ, with each pair of neighboring texels merged into one bilinear tap
+    /// (the offset between them that gives each texel its own weight).
+    fn set_gaussian(&mut self, sigma: f32) {
+        let radius = ((3.0 * sigma).ceil() as usize).clamp(1, 2 * (BACKDROP_BLUR_MAX_TAPS - 1));
+        let weight = |offset: usize| (-((offset * offset) as f32) / (2.0 * sigma * sigma)).exp();
+        let total = weight(0) + 2.0 * (1..=radius).map(weight).sum::<f32>();
+        self.taps[0] = [0., weight(0) / total, 0., 0.];
+        let mut count = 1;
+        let mut offset = 1;
+        while offset <= radius {
+            let near = weight(offset);
+            let far = if offset < radius {
+                weight(offset + 1)
+            } else {
+                0.
+            };
+            let pair = near + far;
+            self.taps[count] = [
+                (offset as f32 * near + (offset + 1) as f32 * far) / pair,
+                pair / total,
+                0.,
+                0.,
+            ];
+            count += 1;
+            offset += 2;
+        }
+        self.tap_count = count as u32;
+    }
+}
+
+/// The part of the render target a backdrop blur copies, in device pixels.
+struct BackdropBlurRegion {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+    /// Where the blurred backdrop is drawn: the blur's bounds within its
+    /// content mask.
+    clip: [f32; 4],
+    /// Device pixels per texel of the blurred copy (a power of two).
+    downsample: u32,
+}
+
+impl BackdropBlurRegion {
+    /// The blur's bounds, but only as far as 3σ outside the visible part (a
+    /// blur scrolled mostly out of view copies only what can reach the part
+    /// left) and within the render target. `None` when nothing is visible.
+    fn new(blur: &BackdropBlur, target_width: u32, target_height: u32) -> Option<Self> {
+        let sigma = blur.sigma.0;
+        if sigma.is_nan() || sigma <= 0. || blur.opacity <= 0. {
+            return None;
+        }
+        let bounds = blur.bounds;
+        let mask = blur.content_mask.bounds;
+        let clip_left = bounds.origin.x.0.max(mask.origin.x.0);
+        let clip_top = bounds.origin.y.0.max(mask.origin.y.0);
+        let clip_right = bounds.right().0.min(mask.right().0);
+        let clip_bottom = bounds.bottom().0.min(mask.bottom().0);
+        if clip_right <= clip_left || clip_bottom <= clip_top {
+            return None;
+        }
+        let reach = (3.0 * sigma).ceil();
+        let left = (clip_left - reach).max(bounds.origin.x.0).max(0.).floor();
+        let top = (clip_top - reach).max(bounds.origin.y.0).max(0.).floor();
+        let right = (clip_right + reach)
+            .min(bounds.right().0)
+            .min(target_width as f32)
+            .ceil();
+        let bottom = (clip_bottom + reach)
+            .min(bounds.bottom().0)
+            .min(target_height as f32)
+            .ceil();
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let mut downsample = 1;
+        while sigma / downsample as f32 > BACKDROP_BLUR_MAX_PASS_SIGMA && downsample < 64 {
+            downsample *= 2;
+        }
+        Some(Self {
+            left: left as u32,
+            top: top as u32,
+            width: (right - left) as u32,
+            height: (bottom - top) as u32,
+            clip: [
+                clip_left,
+                clip_top,
+                clip_right - clip_left,
+                clip_bottom - clip_top,
+            ],
+            downsample,
+        })
+    }
+}
+
+/// A texture the blur passes draw into and read from.
+struct BackdropBlurTexture {
+    texture: ID3D11Texture2D,
+    view: Option<ID3D11RenderTargetView>,
+    resource: Option<ID3D11ShaderResourceView>,
+}
+
+impl BackdropBlurTexture {
+    fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: RENDER_TARGET_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+        let texture = texture.context("creating backdrop blur texture")?;
+        let mut view = None;
+        unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut view))? };
+        let mut resource = None;
+        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut resource))? };
+        Ok(Self {
+            texture,
+            view,
+            resource,
+        })
+    }
+}
+
+/// `backdrop-filter: blur()`: the backdrop under the element is copied out
+/// of the render target, blurred in two separable passes (after a downsample
+/// for large blurs) and drawn back clipped to the element's rounded box.
+///
+/// The two textures are as large as the largest blur region drawn so far,
+/// and are released on the first frame without blurs.
+struct BackdropBlurPipeline {
+    pass_vertex: ID3D11VertexShader,
+    pass_fragment: ID3D11PixelShader,
+    vertex: ID3D11VertexShader,
+    fragment: ID3D11PixelShader,
+    params_buffer: Option<ID3D11Buffer>,
+    sampler: Option<ID3D11SamplerState>,
+    pass_blend_state: ID3D11BlendState,
+    blend_state: ID3D11BlendState,
+    pass_depth_stencil_state: ID3D11DepthStencilState,
+    depth_stencil_state: ID3D11DepthStencilState,
+    targets: Option<(u32, u32, [BackdropBlurTexture; 2])>,
+}
+
+impl BackdropBlurPipeline {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let shader = |module, target| RawShaderBytes::new(module, target);
+        let pass_vertex = create_vertex_shader(
+            device,
+            shader(ShaderModule::BackdropBlurPass, ShaderTarget::Vertex)?.as_bytes(),
+        )?;
+        let pass_fragment = create_fragment_shader(
+            device,
+            shader(ShaderModule::BackdropBlurPass, ShaderTarget::Fragment)?.as_bytes(),
+        )?;
+        let vertex = create_vertex_shader(
+            device,
+            shader(ShaderModule::BackdropBlur, ShaderTarget::Vertex)?.as_bytes(),
+        )?;
+        let fragment = create_fragment_shader(
+            device,
+            shader(ShaderModule::BackdropBlur, ShaderTarget::Fragment)?.as_bytes(),
+        )?;
+        let sampler = unsafe {
+            let desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: D3D11_FLOAT32_MAX,
+            };
+            let mut output = None;
+            device.CreateSamplerState(&desc, Some(&mut output))?;
+            output
+        };
+        let pass_depth_stencil_state = unsafe {
+            let desc = D3D11_DEPTH_STENCIL_DESC {
+                DepthEnable: false.into(),
+                DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+                DepthFunc: D3D11_COMPARISON_ALWAYS,
+                StencilEnable: false.into(),
+                ..Default::default()
+            };
+            let mut state = None;
+            device.CreateDepthStencilState(&desc, Some(&mut state))?;
+            state.context("creating backdrop blur depth state")?
+        };
+        Ok(Self {
+            pass_vertex,
+            pass_fragment,
+            vertex,
+            fragment,
+            params_buffer: create_constant_buffer::<BackdropBlurParams>(device)?,
+            sampler,
+            pass_blend_state: create_opaque_blend_state(device)?,
+            blend_state: create_blend_state(device)?,
+            pass_depth_stencil_state,
+            depth_stencil_state: create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ZERO)?,
+            targets: None,
+        })
+    }
+
+    fn release_targets(&mut self) {
+        self.targets = None;
+    }
+
+    /// Textures of at least `width` × `height`, grown in steps of 256 px so
+    /// a blur that changes size a little doesn't recreate them every frame.
+    fn ensure_targets(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        if let Some((current_width, current_height, _)) = &self.targets
+            && *current_width >= width
+            && *current_height >= height
+        {
+            return Ok(());
+        }
+        let (current_width, current_height) = self
+            .targets
+            .as_ref()
+            .map_or((0, 0), |(width, height, _)| (*width, *height));
+        let width = width.next_multiple_of(256).max(current_width);
+        let height = height.next_multiple_of(256).max(current_height);
+        self.targets = None;
+        self.targets = Some((
+            width,
+            height,
+            [
+                BackdropBlurTexture::new(device, width, height)?,
+                BackdropBlurTexture::new(device, width, height)?,
+            ],
+        ));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        device: &ID3D11Device,
+        device_context: &ID3D11DeviceContext,
+        render_target: &ID3D11Texture2D,
+        render_target_view: Option<&ID3D11RenderTargetView>,
+        depth_stencil_view: Option<&ID3D11DepthStencilView>,
+        viewport: &D3D11_VIEWPORT,
+        global_params_buffer: &Option<ID3D11Buffer>,
+        blur: &BackdropBlur,
+        region: &BackdropBlurRegion,
+    ) -> Result<()> {
+        self.ensure_targets(device, region.width, region.height)?;
+        let (texture_width, texture_height, textures) = self
+            .targets
+            .as_ref()
+            .context("backdrop blur textures missing")?;
+        let params_buffer = self
+            .params_buffer
+            .as_ref()
+            .context("backdrop blur params buffer missing")?;
+        let downsample = region.downsample;
+        let mut params = BackdropBlurParams::ZERO;
+        params.source_size = [*texture_width as f32, *texture_height as f32];
+
+        // The backdrop: what is drawn so far under the region.
+        let source_box = D3D11_BOX {
+            left: region.left,
+            top: region.top,
+            front: 0,
+            right: region.left + region.width,
+            bottom: region.top + region.height,
+            back: 1,
+        };
+        unsafe {
+            device_context.CopySubresourceRegion(
+                &textures[0].texture,
+                0,
+                0,
+                0,
+                0,
+                render_target,
+                0,
+                Some(&source_box),
+            );
+            device_context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            device_context.VSSetShader(&self.pass_vertex, None);
+            device_context.PSSetShader(&self.pass_fragment, None);
+            device_context.OMSetBlendState(&self.pass_blend_state, None, 0xFFFFFFFF);
+            device_context.OMSetDepthStencilState(&self.pass_depth_stencil_state, 0);
+            device_context.PSSetSamplers(1, Some(slice::from_ref(&self.sampler)));
+            device_context.VSSetConstantBuffers(2, Some(slice::from_ref(&self.params_buffer)));
+            device_context.PSSetConstantBuffers(2, Some(slice::from_ref(&self.params_buffer)));
+        }
+
+        // Each pass reads `textures[source]` and draws into the other one.
+        let mut source = 0;
+        let mut extent = [region.width, region.height];
+        let mut pass = |params: &BackdropBlurParams, width: u32, height: u32| -> Result<()> {
+            let target = &textures[1 - source];
+            update_buffer(device_context, params_buffer, slice::from_ref(params))?;
+            unsafe {
+                device_context.PSSetShaderResources(4, Some(&[None]));
+                device_context.OMSetRenderTargets(Some(slice::from_ref(&target.view)), None);
+                device_context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    TopLeftX: 0.,
+                    TopLeftY: 0.,
+                    Width: width as f32,
+                    Height: height as f32,
+                    MinDepth: 0.,
+                    MaxDepth: 1.,
+                }]));
+                device_context
+                    .PSSetShaderResources(4, Some(slice::from_ref(&textures[source].resource)));
+                device_context.Draw(4, 0);
+            }
+            source = 1 - source;
+            Ok(())
+        };
+        if downsample > 1 {
+            params.source_extent = [extent[0] as f32, extent[1] as f32];
+            params.downsample = downsample as f32;
+            extent = [
+                extent[0].div_ceil(downsample),
+                extent[1].div_ceil(downsample),
+            ];
+            pass(&params, extent[0], extent[1])?;
+        }
+        params.source_extent = [extent[0] as f32, extent[1] as f32];
+        params.downsample = 1.;
+        params.set_gaussian(blur.sigma.0 / downsample as f32);
+        params.direction = [1., 0.];
+        pass(&params, extent[0], extent[1])?;
+        params.direction = [0., 1.];
+        pass(&params, extent[0], extent[1])?;
+
+        // Back into the render target, inside the element's rounded box.
+        params.downsample = downsample as f32;
+        params.bounds = [
+            blur.bounds.origin.x.0,
+            blur.bounds.origin.y.0,
+            blur.bounds.size.width.0,
+            blur.bounds.size.height.0,
+        ];
+        params.clip = region.clip;
+        params.corner_radii = [
+            blur.corner_radii.top_left.0,
+            blur.corner_radii.top_right.0,
+            blur.corner_radii.bottom_right.0,
+            blur.corner_radii.bottom_left.0,
+        ];
+        params.region_origin = [region.left as f32, region.top as f32];
+        params.opacity = blur.opacity;
+        update_buffer(device_context, params_buffer, slice::from_ref(&params))?;
+        unsafe {
+            device_context
+                .OMSetRenderTargets(Some(&[render_target_view.cloned()]), depth_stencil_view);
+            device_context.RSSetViewports(Some(slice::from_ref(viewport)));
+            device_context.VSSetConstantBuffers(0, Some(slice::from_ref(global_params_buffer)));
+            device_context.VSSetShader(&self.vertex, None);
+            device_context.PSSetShader(&self.fragment, None);
+            device_context.OMSetBlendState(&self.blend_state, None, 0xFFFFFFFF);
+            device_context.OMSetDepthStencilState(&self.depth_stencil_state, 0);
+            device_context
+                .PSSetShaderResources(4, Some(slice::from_ref(&textures[source].resource)));
+            device_context.Draw(4, 0);
+            device_context.PSSetShaderResources(4, Some(&[None]));
+        }
         Ok(())
     }
 }
@@ -1741,6 +2241,8 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        BackdropBlurPass,
+        BackdropBlur,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1813,6 +2315,14 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::BackdropBlurPass => match target {
+                    ShaderTarget::Vertex => BACKDROP_BLUR_PASS_VERTEX_BYTES,
+                    ShaderTarget::Fragment => BACKDROP_BLUR_PASS_FRAGMENT_BYTES,
+                },
+                ShaderModule::BackdropBlur => match target {
+                    ShaderTarget::Vertex => BACKDROP_BLUR_VERTEX_BYTES,
+                    ShaderTarget::Fragment => BACKDROP_BLUR_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -1894,6 +2404,8 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::BackdropBlurPass => "backdrop_blur_pass",
+                ShaderModule::BackdropBlur => "backdrop_blur",
             }
         }
     }

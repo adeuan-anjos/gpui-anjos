@@ -297,6 +297,12 @@ pub struct Style {
     /// Box shadow of the element
     pub box_shadow: Vec<BoxShadow>,
 
+    /// `backdrop-filter: blur()`: the standard deviation of the gaussian that
+    /// blurs what is behind the element, inside its rounded border box. Drawn
+    /// only by the DirectX renderer (Windows) for now; elsewhere the element
+    /// is drawn over its backdrop unblurred.
+    pub backdrop_blur: Option<Pixels>,
+
     /// The text style of this element
     #[refineable]
     pub text: TextStyleRefinement,
@@ -719,6 +725,12 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
+        // The backdrop filter works on what is behind the element, so it
+        // goes first: the element's shadows and background cover it.
+        if let Some(radius) = self.backdrop_blur {
+            window.paint_backdrop_blur(bounds, corner_radii, radius);
+        }
+
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
 
         let background_color = self.background.as_ref().and_then(Fill::color);
@@ -818,6 +830,7 @@ impl Default for Style {
             border_style: BorderStyle::default(),
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
+            backdrop_blur: None,
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,

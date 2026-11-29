@@ -127,6 +127,25 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       (Windows 10) ou sem COM na thread, fica o caminho COLRv0 de antes.
       Medido no seletor de reação do chat do coss: os emojis 👍 ❤️ deixaram de
       acusar diferença contra o Chrome nos temas escuro e claro.
+  26. **`backdrop-filter: blur()`**: `Styled::backdrop_blur(px)` /
+      `Style::backdrop_blur` (o `backdrop-blur-*` do Tailwind) e
+      `Window::paint_backdrop_blur`. O que já foi desenhado embaixo do
+      elemento é desfocado com uma gaussiana de desvio padrão igual ao valor
+      do `blur()`, espelhada nas bordas do elemento (como no Chrome), e
+      desenhado de volta recortado pela caixa arredondada dele, antes do fundo
+      do próprio elemento; a opacidade do elemento mistura o desfoque com o
+      fundo nítido. Na cena, é a primitiva `BackdropBlur` (fora de
+      `Scene::batches`, para não quebrar os renderers publicados); o renderer
+      que a implementa percorre `Scene::batches_with_backdrop_blurs`, com cada
+      desfoque depois de tudo o que ele cobre e antes do que é pintado por
+      cima. **Só o DirectX (Windows) desenha**: copia a região da tela,
+      desfoca em duas passadas (horizontal e vertical; acima de 32 px físicos
+      de desvio, numa cópia reduzida, como o Skia) e desenha recortado; os
+      quads opacos são desenhados em trechos para o desfoque não ver os que
+      ficam por cima dele. As texturas existem só enquanto houver desfoque na
+      cena e só do tamanho da área dele. **Nas outras plataformas** (Metal,
+      wgpu, web), que vêm do crates.io, o desfoque é ignorado e o elemento é
+      desenhado sobre o fundo nítido, como antes.
   27. **`gpui-base`, gatilho fecha o Popover aberto**: apertar o gatilho com o
       popover aberto o fecha (aperto fora do conteúdo) e o clique desse mesmo
       aperto não o abre de novo. Antes, o quadro desenhado entre apertar e

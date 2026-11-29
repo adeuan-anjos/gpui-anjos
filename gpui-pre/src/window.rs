@@ -8,8 +8,8 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow,
-    Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
+    AsyncWindowContext, AtlasTile, AvailableSpace, BackdropBlur, Background, BorderStyle, Bounds,
+    BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Hsla, InputHandler, InputPreference, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
@@ -5172,6 +5172,42 @@ impl Window {
                 )
                 - antialias_inset,
         )
+    }
+
+    /// `backdrop-filter: blur(radius)`: blurs what was painted before this
+    /// call under `bounds` with a gaussian whose standard deviation is
+    /// `radius` (as in CSS, the `blur()` length is the standard deviation),
+    /// clipped to the rounded `bounds` and the current content mask. Paint it
+    /// before the element's own background; what is painted after it covers
+    /// the blurred backdrop.
+    ///
+    /// The blur is drawn only by the DirectX renderer (Windows) for now. On
+    /// the other platforms the scene ignores it, and the element is drawn
+    /// over its backdrop unblurred.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        radius: Pixels,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let opacity = self.element_opacity();
+        if radius <= Pixels::ZERO || opacity <= 0. {
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        self.next_frame.scene.insert_primitive(BackdropBlur {
+            order: 0,
+            sigma: radius.scale(scale_factor),
+            bounds: self.snap_bounds(bounds),
+            content_mask: self.snapped_content_mask(),
+            corner_radii: corner_radii.scale(scale_factor),
+            opacity,
+            pad: 0,
+        });
     }
 
     /// Paint one or more quads into the scene for the next frame at the current stacking context.

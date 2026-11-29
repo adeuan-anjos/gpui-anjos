@@ -1370,3 +1370,140 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Backdrop blur
+**
+*/
+
+// `backdrop-filter: blur()`. The renderer copies the backdrop under the
+// element into a texture and runs the passes below over it (an optional
+// downsample, then a horizontal and a vertical gaussian), each one drawing a
+// whole texture region. The composite draws the result back into the
+// element's rounded box. Coordinates in the passes are texels; the backdrop
+// is mirrored at the region's edges, as Chrome does.
+
+static const uint BACKDROP_BLUR_MAX_TAPS = 64u;
+
+cbuffer BackdropBlurParams: register(b2) {
+    // Size of the source texture, in texels.
+    float2 blur_source_size;
+    // The region of the source texture that holds the backdrop, in texels.
+    float2 blur_source_extent;
+    // (1, 0) or (0, 1) for a gaussian pass; (0, 0) for the downsample pass.
+    float2 blur_direction;
+    uint blur_tap_count;
+    // Device pixels per texel of the blurred backdrop.
+    float blur_downsample;
+    // Composite: the element's box, its clip and corner radii, in device pixels.
+    float4 blur_bounds;
+    float4 blur_clip;
+    float4 blur_corner_radii;
+    // Composite: where the backdrop region starts, in device pixels.
+    float2 blur_region_origin;
+    float blur_opacity;
+    float blur_pad;
+    // x: offset from the center, in texels (two texels merged into one
+    // bilinear tap); y: weight. Tap 0 is the center.
+    float4 blur_taps[BACKDROP_BLUR_MAX_TAPS];
+};
+
+Texture2D<float4> t_blur_source: register(t4);
+SamplerState s_blur: register(s1);
+
+struct BackdropBlurPassFragmentInput {
+    float4 position: SV_Position;
+};
+
+// One triangle strip over the whole viewport, which the renderer sets to the
+// destination region.
+BackdropBlurPassFragmentInput backdrop_blur_pass_vertex(uint vertex_id: SV_VertexID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    BackdropBlurPassFragmentInput output;
+    output.position = float4(unit_vertex * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return output;
+}
+
+// Mirrors `x` into the region `[0, extent]`, then keeps it at least half a
+// texel inside so bilinear filtering never reads past the region.
+float backdrop_blur_fold(float x, float extent) {
+    float period = 2.0 * extent;
+    float t = x - period * floor(x / period);
+    if (t > extent) {
+        t = period - t;
+    }
+    return clamp(t, 0.5, extent - 0.5);
+}
+
+float4 backdrop_blur_sample(float2 texel) {
+    float2 folded = float2(
+        backdrop_blur_fold(texel.x, blur_source_extent.x),
+        backdrop_blur_fold(texel.y, blur_source_extent.y)
+    );
+    return t_blur_source.SampleLevel(s_blur, folded / blur_source_size, 0.0);
+}
+
+float4 backdrop_blur_pass_fragment(BackdropBlurPassFragmentInput input): SV_Target {
+    float2 texel = input.position.xy;
+    if (blur_direction.x == 0.0 && blur_direction.y == 0.0) {
+        // Downsample: each bilinear tap averages a 2x2 block of the
+        // `blur_downsample`-wide block under this texel.
+        float2 block_origin = floor(texel) * blur_downsample;
+        uint taps = max(1u, uint(blur_downsample * 0.5));
+        float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+        [loop]
+        for (uint y = 0u; y < taps; y++) {
+            [loop]
+            for (uint x = 0u; x < taps; x++) {
+                sum += backdrop_blur_sample(block_origin + float2(2.0 * x + 1.0, 2.0 * y + 1.0));
+            }
+        }
+        return sum / float(taps * taps);
+    }
+
+    float4 sum = backdrop_blur_sample(texel) * blur_taps[0].y;
+    [loop]
+    for (uint i = 1u; i < blur_tap_count; i++) {
+        float2 offset = blur_direction * blur_taps[i].x;
+        sum += (backdrop_blur_sample(texel + offset) + backdrop_blur_sample(texel - offset))
+            * blur_taps[i].y;
+    }
+    return sum;
+}
+
+struct BackdropBlurFragmentInput {
+    float4 position: SV_Position;
+};
+
+BackdropBlurFragmentInput backdrop_blur_vertex(uint vertex_id: SV_VertexID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    Bounds bounds;
+    bounds.origin = blur_bounds.xy;
+    bounds.size = blur_bounds.zw;
+    Bounds clip;
+    clip.origin = blur_clip.xy;
+    clip.size = blur_clip.zw;
+    ClippedVertex vertex = clip_to_mask(unit_vertex, bounds, clip);
+
+    BackdropBlurFragmentInput output;
+    output.position = to_device_position_impl(vertex.position);
+    return output;
+}
+
+float4 backdrop_blur_fragment(BackdropBlurFragmentInput input): SV_Target {
+    Bounds bounds;
+    bounds.origin = blur_bounds.xy;
+    bounds.size = blur_bounds.zw;
+    Corners corner_radii;
+    corner_radii.top_left = blur_corner_radii.x;
+    corner_radii.top_right = blur_corner_radii.y;
+    corner_radii.bottom_right = blur_corner_radii.z;
+    corner_radii.bottom_left = blur_corner_radii.w;
+    float coverage = saturate(0.5 - quad_sdf(input.position.xy, bounds, corner_radii));
+
+    float2 texel = (input.position.xy - blur_region_origin) / blur_downsample;
+    texel = clamp(texel, float2(0.5, 0.5), blur_source_extent - 0.5);
+    float4 color = t_blur_source.SampleLevel(s_blur, texel / blur_source_size, 0.0);
+    return float4(color.rgb, coverage * blur_opacity);
+}
