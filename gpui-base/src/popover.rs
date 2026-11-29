@@ -242,6 +242,7 @@ pub struct Popover {
     offset: gpui::Pixels,
     margin: Option<gpui::Pixels>,
     on_position: Option<Box<dyn Fn(ResolvedPosition, gpui::Bounds<gpui::Pixels>)>>,
+    reference: Option<crate::PopupReference>,
     default_open: bool,
     open: Option<bool>,
     tracked_focus_handle: Option<FocusHandle>,
@@ -261,6 +262,7 @@ impl Popover {
             offset: gpui::px(0.),
             margin: None,
             on_position: None,
+            reference: None,
             default_open: false,
             open: None,
             tracked_focus_handle: None,
@@ -280,6 +282,13 @@ impl Popover {
     /// Gap from the trigger along the anchor's outward direction, zero by default.
     pub fn offset(mut self, offset: gpui::Pixels) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Places the popup against another element's box; see
+    /// [`crate::Popup::reference`].
+    pub fn reference(mut self, reference: crate::PopupReference) -> Self {
+        self.reference = Some(reference);
         self
     }
 
@@ -396,6 +405,7 @@ impl RenderOnce for Popover {
             .refine_style(&self.style)
             .anchor(self.anchor)
             .offset(self.offset)
+            .when_some(self.reference, |this, reference| this.reference(reference))
             .when_some(self.margin, |this, margin| this.margin(margin))
             .when_some(self.on_position, |this, callback| {
                 this.on_position(callback)

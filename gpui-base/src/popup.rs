@@ -14,6 +14,44 @@ const WINDOW_MARGIN: Pixels = px(8.);
 /// Deferred paint priority for interactive surfaces that must appear above dialogs.
 pub const POPUP_PRIORITY: usize = 100;
 
+/// The box a popup is placed against when it is not its trigger: the `anchor`
+/// prop of Base UI (a menu opened from one button of a toolbar, placed against
+/// the whole toolbar). The element that owns the box records it each frame
+/// with [`PopupReference::measure`]; until the first measure, the trigger is
+/// used.
+#[derive(Clone, Default)]
+pub struct PopupReference(Rc<Cell<Option<Bounds<Pixels>>>>);
+
+impl PopupReference {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The last measured box.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.0.get()
+    }
+
+    /// An element that fills its parent (add it as a child of the reference
+    /// element) and records the parent's box. A change asks for one more
+    /// frame, so an open popup follows.
+    pub fn measure(&self) -> impl IntoElement + use<> {
+        let cell = self.0.clone();
+        canvas(
+            move |bounds, window, _| {
+                if cell.replace(Some(bounds)) != Some(bounds) {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+    }
+}
+
 #[derive(Default)]
 struct PopupAnchorState {
     bounds: Bounds<Pixels>,
@@ -34,6 +72,7 @@ pub struct Popup {
     offset: Pixels,
     margin: Pixels,
     on_position: Option<Box<dyn Fn(ResolvedPosition, Bounds<Pixels>)>>,
+    reference: Option<PopupReference>,
     trigger: AnyElement,
     content: Option<AnyElement>,
 }
@@ -49,6 +88,7 @@ impl Popup {
             offset: px(0.),
             margin: WINDOW_MARGIN,
             on_position: None,
+            reference: None,
             trigger: trigger.into_any_element(),
             content: None,
         }
@@ -56,6 +96,13 @@ impl Popup {
 
     pub fn anchor(mut self, anchor: impl Into<Anchor>) -> Self {
         self.anchor = anchor.into();
+        self
+    }
+
+    /// Places the popup against another element's box instead of the
+    /// trigger's (Base UI `anchor`).
+    pub fn reference(mut self, reference: PopupReference) -> Self {
+        self.reference = Some(reference);
         self
     }
 
@@ -181,7 +228,12 @@ impl RenderOnce for Popup {
                         let state = state.clone();
                         let position = position.clone();
                         let trigger_bounds = trigger_bounds.clone();
+                        let reference = self.reference.clone();
                         move |bounds, window, cx| {
+                            let bounds = reference
+                                .as_ref()
+                                .and_then(PopupReference::bounds)
+                                .unwrap_or(bounds);
                             trigger_bounds.set(bounds);
                             position.set(anchor_position(anchor, bounds, offset));
                             let first = state.update(cx, |state, _| {
