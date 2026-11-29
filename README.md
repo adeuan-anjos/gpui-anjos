@@ -76,6 +76,12 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       `Interactivity`, para o fim da rolagem bater com o `max_offset`; mede o
       primeiro item no layout só no tamanho `Infer`; e um item de altura zero
       não faz montar a lista inteira a cada quadro.
+  12. **Altura de linha do texto**: sem arredondar ao pixel do dispositivo
+      (21,7 px ficava 21,5 px a 200% e um texto de dez linhas terminava 2 px
+      acima do Chrome). Só o glifo cai num pixel inteiro, no `paint_glyph`.
+  13. **Quebra de linha**: o espaço depois da última palavra não conta para a
+      largura, como no CSS; antes, uma palavra que cabia por menos que a
+      largura do espaço descia para a linha seguinte.
 
 ## Fazer uma correção nova
 
