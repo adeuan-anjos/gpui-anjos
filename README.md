@@ -95,6 +95,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
   17. **`text-wrap: balance`**: `TextStyle::text_balance` / `Styled::text_balance`
       (o `text-balance` do Tailwind), linhas de tamanho parecido em textos de
       até seis linhas.
+  18. **Largura medida sem arredondar**: a largura de um texto também fica
+      exata, como no navegador; a quebra de linha ganha a folga de 1 pixel do
+      dispositivo que o arredondamento dava. Antes, cada texto ganhava uma
+      fração, e uma fila de textos alinhada ao fim ou centralizada (a dica do
+      compositor, uma lista de abas) andava até 1 px.
 
 ## Fazer uma correção nova
 
