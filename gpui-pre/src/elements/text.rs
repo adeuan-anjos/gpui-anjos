@@ -608,11 +608,14 @@ impl TextLayout {
     ) -> LayoutId {
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        let line_height = window.pixel_snap(
-            text_style
-                .line_height
-                .to_pixels(font_size.into(), window.rem_size()),
-        );
+        // Sem arredondar ao pixel do dispositivo: o navegador avança cada linha
+        // pela altura exata (`leading-[1.55]` a 14 px = 21,7 px) e só o desenho
+        // de cada glifo cai num pixel inteiro (`paint_glyph` já arredonda o y).
+        // Arredondar a altura (21,7 → 21,5 a 200%) fazia um texto de dez linhas
+        // terminar 2 px acima do Chrome.
+        let line_height = text_style
+            .line_height
+            .to_pixels(font_size.into(), window.rem_size());
 
         let runs = if let Some(runs) = runs {
             runs
