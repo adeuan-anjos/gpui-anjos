@@ -149,6 +149,7 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            None,
             window,
             cx,
             &mut paint_underline,
@@ -176,6 +177,7 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            None,
             window,
             cx,
         )?;
@@ -405,6 +407,7 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            None,
             window,
             cx,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
@@ -437,6 +440,7 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            None,
             window,
             cx,
         )
@@ -483,6 +487,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            Some(&self.text),
             window,
             cx,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
@@ -517,6 +522,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            Some(&self.text),
             window,
             cx,
         )?;
@@ -533,6 +539,7 @@ fn paint_line(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    text: Option<&str>,
     window: &mut Window,
     cx: &mut App,
     paint_underline: &mut dyn FnMut(
@@ -562,6 +569,7 @@ fn paint_line(
                 &align,
                 layout,
                 wraps.peek(),
+                text,
             ),
             origin.y,
         );
@@ -625,6 +633,7 @@ fn paint_line(
                         &align,
                         layout,
                         wraps.peek(),
+                        text,
                     );
                     glyph_origin.y += line_height;
                 }
@@ -803,6 +812,7 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    text: Option<&str>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
@@ -820,6 +830,7 @@ fn paint_line_background(
                 &align,
                 layout,
                 wraps.peek(),
+                text,
             ),
             origin.y,
         );
@@ -860,6 +871,7 @@ fn paint_line_background(
                         &align,
                         layout,
                         wraps.peek(),
+                        text,
                     );
                     glyph_origin.y += line_height;
                 }
@@ -944,9 +956,15 @@ fn aligned_origin_x(
     align: &TextAlign,
     layout: &LineLayout,
     wrap_boundary: Option<&&WrapBoundary>,
+    text: Option<&str>,
 ) -> Pixels {
     let end_of_line = if let Some(WrapBoundary { run_ix, glyph_ix }) = wrap_boundary {
-        layout.runs[*run_ix].glyphs[*glyph_ix].position.x
+        let boundary = layout.runs[*run_ix].glyphs[*glyph_ix].position.x;
+        // Os espaços antes da quebra ficam pendurados, como no CSS: não contam
+        // para centralizar ou alinhar à direita (uma linha centrada que
+        // terminava num espaço ficava meio espaço à esquerda).
+        text.and_then(|text| trailing_space_start(layout, text, *run_ix, *glyph_ix))
+            .unwrap_or(boundary)
     } else {
         layout.width
     };
@@ -957,6 +975,37 @@ fn aligned_origin_x(
         TextAlign::Left => origin.x,
         TextAlign::Center => (origin.x * 2.0 + align_width - line_width) / 2.0,
         TextAlign::Right => origin.x + align_width - line_width,
+    }
+}
+
+/// Onde começam os espaços que terminam a linha quebrada antes do glifo
+/// `(run_ix, glyph_ix)`, se ela termina em espaço.
+fn trailing_space_start(
+    layout: &LineLayout,
+    text: &str,
+    mut run_ix: usize,
+    mut glyph_ix: usize,
+) -> Option<Pixels> {
+    let mut start = None;
+    loop {
+        if glyph_ix == 0 {
+            if run_ix == 0 {
+                return start;
+            }
+            run_ix -= 1;
+            glyph_ix = layout.runs[run_ix].glyphs.len();
+            continue;
+        }
+        glyph_ix -= 1;
+        let glyph = &layout.runs[run_ix].glyphs[glyph_ix];
+        let is_space = text
+            .get(glyph.index..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(char::is_whitespace);
+        if !is_space {
+            return start;
+        }
+        start = Some(glyph.position.x);
     }
 }
 
@@ -1288,6 +1337,7 @@ mod tests {
                     Some(px(16.)),
                     &wrapped.decoration_runs,
                     &wrapped.wrap_boundaries,
+                    Some(&wrapped.text),
                     window,
                     cx,
                     &mut |range, origin, width, style, window| {
@@ -1329,6 +1379,7 @@ mod tests {
             ],
             60.0,
             &[],
+            None,
         );
 
         for i in 0..=6 {
