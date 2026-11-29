@@ -108,6 +108,10 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       camuflada pelo DWM (sem aparecer, sem barra de tarefas, sem foco), e o
       recurso `render-to-image` libera `Window::render_to_image` fora dos
       testes, para a janela gravar as próprias capturas.
+  21. **Foco por ponto para ferramentas visuais**: com `render-to-image`,
+      `Window::focus_at(ponto)` foca o elemento focável de cima naquele ponto
+      sem clicar (o foco do teclado chegando nele), para comparar estados de
+      foco sem disparar o que abre ao apertar o mouse.
 
 ## Fazer uma correção nova
 
