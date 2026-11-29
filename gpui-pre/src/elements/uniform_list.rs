@@ -341,9 +341,13 @@ impl Element for UniformList {
             .interactivity
             .compute_style(global_id, None, window, cx);
         let border = style.border_widths.to_pixels(window.rem_size());
+        // The same snapped padding as `Interactivity::clamp_scroll_position`:
+        // unsnapped, the list's own clamp stops short of the scroll handle's
+        // `max_offset` at fractional scales.
         let padding = style
             .padding
-            .to_pixels(bounds.size.into(), window.rem_size());
+            .to_pixels(bounds.size.into(), window.rem_size())
+            .map(|edge| window.pixel_snap(*edge));
 
         let padded_bounds = Bounds::from_corners(
             bounds.origin + point(border.left + padding.left, border.top + padding.top),
@@ -474,8 +478,11 @@ impl Element for UniformList {
                     let item_height_f64 = item_height.to_f64();
                     let first_visible_element_ix =
                         ((scroll_top - padding.top.to_f64()) / item_height_f64).floor() as usize;
+                    // Items are clipped to the whole bounds, so a row under the
+                    // bottom padding is still visible.
                     let last_visible_element_ix = ((scroll_top
-                        + padded_bounds.size.height.to_f64())
+                        + padded_bounds.size.height.to_f64()
+                        + padding.bottom.to_f64())
                         / item_height_f64)
                         .ceil() as usize;
 
