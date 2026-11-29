@@ -91,6 +91,13 @@ pub trait Styled: Sized {
         self
     }
 
+    /// `text-wrap: balance` (Tailwind `text-balance`): lines of about the same
+    /// length instead of a full first line and a short last one.
+    fn text_balance(mut self) -> Self {
+        self.text_style().text_balance = Some(true);
+        self
+    }
+
     /// Sets the truncate overflowing text with an ellipsis (…) at the start if needed.
     /// Typically more adequate for file paths where the end is more important than the beginning.
     /// Note: This doesn't exist in Tailwind CSS.

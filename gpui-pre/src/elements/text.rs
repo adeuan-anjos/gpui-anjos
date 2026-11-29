@@ -715,6 +715,7 @@ impl TextLayout {
                     (text.clone(), Cow::Borrowed(&*runs))
                 };
                 let len = text.len();
+                let balance_text = text_style.text_balance.then(|| text.clone());
 
                 let Some(lines) = window
                     .text_system()
@@ -737,6 +738,12 @@ impl TextLayout {
                         bounds: None,
                     });
                     return Size::default();
+                };
+                let lines = match (balance_text, wrap_width) {
+                    (Some(text), Some(width)) if text_style.line_clamp.is_none() => {
+                        balance_lines(window, text, font_size, &runs, width, lines)
+                    }
+                    (_, _) => lines,
                 };
 
                 let mut size: Size<Pixels> = Size::default();
@@ -1281,6 +1288,48 @@ impl Element for InteractiveText {
             },
         );
     }
+}
+
+/// `text-wrap: balance`: the narrowest width (down to a quarter of a pixel)
+/// that keeps the number of lines the text has at `width`, as browsers do for
+/// short texts (Chromium balances up to six lines). Each line keeps its
+/// alignment inside the element's box.
+fn balance_lines(
+    window: &Window,
+    text: SharedString,
+    font_size: Pixels,
+    runs: &[TextRun],
+    width: Pixels,
+    lines: SmallVec<[WrappedLine; 1]>,
+) -> SmallVec<[WrappedLine; 1]> {
+    const MAX_BALANCED_LINES: usize = 6;
+    let count = |lines: &[WrappedLine]| -> usize {
+        lines
+            .iter()
+            .map(|line| line.wrap_boundaries().len() + 1)
+            .sum()
+    };
+    let target = count(&lines);
+    if !(2..=MAX_BALANCED_LINES).contains(&target) {
+        return lines;
+    }
+    let mut best = lines;
+    let (mut low, mut high) = (Pixels::ZERO, width);
+    while high - low > crate::px(0.25) {
+        let middle = (low + high) / 2.;
+        let shaped = window
+            .text_system()
+            .shape_text(text.clone(), font_size, runs, Some(middle), None)
+            .ok();
+        match shaped {
+            Some(shaped) if count(&shaped) <= target => {
+                high = middle;
+                best = shaped;
+            }
+            _ => low = middle,
+        }
+    }
+    best
 }
 
 #[cfg(test)]

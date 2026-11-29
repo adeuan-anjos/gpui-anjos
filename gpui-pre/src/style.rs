@@ -489,6 +489,11 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// `text-wrap: balance`: a text that wraps keeps its number of lines with
+    /// the narrowest width that still fits it in that many lines, so the
+    /// lines come out about the same length, as in browsers.
+    pub text_balance: bool,
 }
 
 impl Default for TextStyle {
@@ -511,6 +516,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            text_balance: false,
         }
     }
 }
