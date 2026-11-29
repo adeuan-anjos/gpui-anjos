@@ -420,8 +420,17 @@ impl From<LayoutId> for NodeId {
     }
 }
 
+/// The width rounds up to the device pixel, so a text never wraps inside its
+/// own measured width. The height stays exact, as in the browser: post-layout
+/// edge snapping already puts the edges on the pixel grid, and rounding each
+/// measured height up added a fraction per text (a two-line message of 21.7 px
+/// lines is 43.4 px, not 43.5), so a conversation of several messages ended
+/// up to 1 px taller than in Chrome.
 fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+    Size {
+        width: ceil_to_device_pixel(size.width.0.max(0.0), scale_factor),
+        height: size.height.0.max(0.0) * scale_factor,
+    }
 }
 
 fn border_widths_to_taffy(
