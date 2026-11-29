@@ -403,7 +403,9 @@ impl Element for UniformList {
                     false
                 };
 
-                if self.item_count > 0 {
+                // A zero-height item would make every item "visible" and
+                // render the whole list each frame.
+                if self.item_count > 0 && item_height > Pixels::ZERO {
                     let content_height = item_height * self.item_count;
 
                     let is_scrolled_vertically = !scroll_offset.y.is_zero();
