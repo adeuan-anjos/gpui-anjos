@@ -635,6 +635,13 @@ impl TextLayout {
                     None
                 };
 
+                // One device pixel of slack when breaking lines: the box keeps the
+                // exact measured width (as in browsers), and snapping its edges to
+                // the pixel grid can take up to half a device pixel off it, which
+                // must not wrap the text that was measured to fit.
+                let slack = Pixels(1.0 / window.scale_factor());
+                let shaping_width = wrap_width.map(|width| width + slack);
+
                 let (truncate_width, truncation_affix, truncate_from) =
                     if let Some(text_overflow) = text_style.text_overflow.clone() {
                         let width = known_dimensions.width.or(match available_space.width {
@@ -677,7 +684,7 @@ impl TextLayout {
                     let mut line_wrapper =
                         cx.text_system().line_wrapper(text_style.font(), font_size);
                     if let Some(max_lines) = text_style.line_clamp
-                        && let Some(wrap_width) = wrap_width
+                        && let Some(wrap_width) = shaping_width
                     {
                         line_wrapper.truncate_wrapped_line(
                             text.clone(),
@@ -693,7 +700,7 @@ impl TextLayout {
                         .log_err()
                         && unclipped
                             .iter()
-                            .all(|line| line.size(line_height).width <= truncate_width)
+                            .all(|line| line.size(line_height).width <= truncate_width + slack)
                     {
                         // The truncation decision below sums per-character advances,
                         // which overestimates the shaped width (no kerning), truncating
@@ -723,7 +730,7 @@ impl TextLayout {
                         text,
                         font_size,
                         &runs,
-                        wrap_width,            // Wrap if we know the width.
+                        shaping_width,         // Wrap if we know the width.
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
                     )
                     .log_err()
@@ -746,7 +753,7 @@ impl TextLayout {
                     .iter()
                     .map(|line| line.size(line_height).width)
                     .fold(Pixels::ZERO, Pixels::max);
-                let lines = match (balance_text, wrap_width) {
+                let lines = match (balance_text, shaping_width) {
                     (Some(text), Some(width)) if text_style.line_clamp.is_none() => {
                         balance_lines(window, text, font_size, &runs, width, lines)
                     }

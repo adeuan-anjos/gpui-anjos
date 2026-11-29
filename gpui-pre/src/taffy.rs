@@ -2,7 +2,7 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
+        round_half_toward_zero, round_stroke_to_device_pixel,
         round_to_device_pixel,
     },
 };
@@ -420,15 +420,18 @@ impl From<LayoutId> for NodeId {
     }
 }
 
-/// The width rounds up to the device pixel, so a text never wraps inside its
-/// own measured width. The height stays exact, as in the browser: post-layout
+/// The width stays exact too, as in the browser: rounding it up to the device
+/// pixel added a fraction per text, so a row of texts aligned to the end or
+/// centered (a hint with three spans, a tab list) moved up to 1 px. The text
+/// element wraps with one device pixel of slack instead, so a text never wraps
+/// inside its own measured width. The height stays exact, as in the browser: post-layout
 /// edge snapping already puts the edges on the pixel grid, and rounding each
 /// measured height up added a fraction per text (a two-line message of 21.7 px
 /// lines is 43.4 px, not 43.5), so a conversation of several messages ended
 /// up to 1 px taller than in Chrome.
 fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
     Size {
-        width: ceil_to_device_pixel(size.width.0.max(0.0), scale_factor),
+        width: size.width.0.max(0.0) * scale_factor,
         height: size.height.0.max(0.0) * scale_factor,
     }
 }
