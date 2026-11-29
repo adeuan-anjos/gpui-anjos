@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Context, DismissEvent, ElementId, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
-    Render, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, ElementId, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Point, Render, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement, Styled,
     Subscription, Window, div, prelude::FluentBuilder as _,
 };
 
@@ -46,6 +46,11 @@ pub struct PopoverState {
     /// Held while open, so that a state collected without being closed — this
     /// lives in element state — takes its registration with it.
     deferred_context: Option<DeferredPopover>,
+    /// Where the press that closed the popover from outside its content
+    /// happened. If that press was on the trigger, its click must not open the
+    /// popover again: the frame drawn between press and release gives the
+    /// trigger a fresh `open == false`, and it would toggle back to open.
+    closing_press: Option<Point<Pixels>>,
 }
 
 impl PopoverState {
@@ -58,6 +63,7 @@ impl PopoverState {
             on_open_change: None,
             dismiss_subscription: None,
             deferred_context: None,
+            closing_press: None,
         }
     }
 
@@ -424,8 +430,14 @@ impl RenderOnce for Popover {
             .when(self.mouse_button == MouseButton::Left, |this| {
                 this.on_click({
                     let state = state.clone();
-                    move |_, window, cx| {
+                    move |event: &ClickEvent, window, cx| {
                         state.update(cx, |state, cx| {
+                            let closing = state.closing_press.take();
+                            if let ClickEvent::Mouse(click) = event
+                                && closing == Some(click.down.position)
+                            {
+                                return;
+                            }
                             if state.is_open() == open {
                                 state.toggle_open(window, cx);
                             }
@@ -469,9 +481,13 @@ impl RenderOnce for Popover {
             .when(self.overlay_closable, |this| {
                 this.on_mouse_down_out({
                     let state = state.clone();
-                    move |_, window, cx| {
+                    move |event: &MouseDownEvent, window, cx| {
+                        let position = event.position;
                         if !state.read(cx).has_nested_popup(cx) {
-                            state.update(cx, |state, cx| state.dismiss(window, cx));
+                            state.update(cx, |state, cx| {
+                                state.closing_press = Some(position);
+                                state.dismiss(window, cx)
+                            });
                             cx.notify(parent_view_id);
                             return;
                         }
@@ -482,7 +498,10 @@ impl RenderOnce for Popover {
                         let state = state.clone();
                         window.defer(cx, move |window, cx| {
                             if !state.read(cx).has_nested_popup(cx) {
-                                state.update(cx, |state, cx| state.dismiss(window, cx));
+                                state.update(cx, |state, cx| {
+                                    state.closing_press = Some(position);
+                                    state.dismiss(window, cx)
+                                });
                                 cx.notify(parent_view_id);
                             }
                         });

@@ -120,6 +120,10 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       dele (CSS Backgrounds 3). Os shaders recebiam o raio como desvio padrão:
       toda sombra com desfoque saía duas vezes mais espalhada que no
       navegador (a `shadow-xs` de um botão, 2 px, ia até 6 px do lado).
+  27. **`gpui-base`, gatilho fecha o Popover aberto**: apertar o gatilho com o
+      popover aberto o fecha (aperto fora do conteúdo) e o clique desse mesmo
+      aperto não o abre de novo. Antes, o quadro desenhado entre apertar e
+      soltar dava ao gatilho `open == false`, e o popover reabria.
 
 ## Fazer uma correção nova
 
