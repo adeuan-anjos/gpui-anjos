@@ -905,12 +905,21 @@ impl From<Underline> for Primitive {
 pub struct Shadow {
     pub order: DrawOrder,
     pub blur_radius: ScaledPixels,
+    /// The area the shadow paints: the blurred extent of a drop shadow, or the
+    /// element an inset shadow is clipped to.
     pub bounds: Bounds<ScaledPixels>,
+    /// Corner radii of `element_bounds`.
     pub corner_radii: Corners<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
+    /// The shape that is blurred: the silhouette of a drop shadow, or the hole
+    /// of an inset shadow.
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
+    /// The element's border box. As in CSS, an inset shadow only paints inside
+    /// it and a drop shadow only outside it, so a drop shadow never shows
+    /// through the element's translucent background.
+    pub element_bounds: Bounds<ScaledPixels>,
     pub inset: PaddedBool32,
     pub pad: u32, // align to 8 bytes
 }

@@ -17,7 +17,14 @@ compilado:
 gpui-pre = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
 gpui-pre-windows = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
 gpui-base = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
+# Renderizadores das outras plataformas (Metal no macOS/iOS, WGSL no Linux e na web):
+gpui-pre-apple = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
+gpui-pre-wgpu = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
 ```
+
+Sem as duas últimas linhas, um build no macOS ou no Linux usa os shaders
+originais do crates.io, sem as correções de renderização (23 e 25). No Windows
+elas não entram no grafo: o Cargo só avisa que o patch não foi usado.
 
 O commit usado fica gravado no `Cargo.lock`. Depois de enviar uma correção
 nova, atualize os projetos com `cargo update -p gpui-pre -p gpui-pre-windows -p gpui-base`.
@@ -28,7 +35,8 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
 ## Como o histórico está organizado
 
 - Branch `upstream`: só cópias exatas dos pacotes publicados no crates.io
-  (`gpui-pre`, `gpui-pre-windows` e `gpui-base`), um commit por versão, sem mudanças.
+  (`gpui-pre`, `gpui-pre-windows`, `gpui-pre-apple`, `gpui-pre-wgpu` e
+  `gpui-base`), um commit por versão, sem mudanças.
 - Branch `main`: `upstream` + as nossas correções (uma por commit) e os
   merges de cada versão nova. Correções atuais:
   1. **Fontes variáveis** (`FontVariations` em `Font`/`TextStyle`, instância
@@ -120,6 +128,19 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       dele (CSS Backgrounds 3). Os shaders recebiam o raio como desvio padrão:
       toda sombra com desfoque saía duas vezes mais espalhada que no
       navegador (a `shadow-xs` de um botão, 2 px, ia até 6 px do lado).
+  25. **Sombra externa recortada fora da caixa**: como no CSS, uma `box-shadow`
+      sem `inset` só pinta fora da caixa do elemento (border box com os
+      cantos arredondados). O primitivo `Shadow` ganhou `element_bounds` (a
+      caixa, arredondada ao pixel como o fundo) e `corner_radii` passou a ser o
+      raio dela nos dois tipos de sombra; os shaders HLSL, Metal e WGSL recortam
+      a sombra externa para fora e a interna para dentro, com a mesma borda
+      suavizada do fundo. Antes, a forma inteira da sombra ficava por baixo do
+      elemento e aparecia através de fundos translúcidos: no hover do botão
+      padrão do coss (`hover:bg-primary/90` sobre `shadow-primary/24`) o fundo
+      saía 228 em vez de 223 no tema escuro e 55 em vez de 60 no claro. O anel
+      sem desfoque (correção 7) e a sombra `inset` continuam como estavam. Os
+      pacotes `gpui-pre-apple` (Metal) e `gpui-pre-wgpu` (WGSL) entraram no
+      fork para receber a mesma lógica.
 
 ## Fazer uma correção nova
 
@@ -138,11 +159,17 @@ dos projetos apontam para commits dela. Versões novas entram por merge.
 
 1. Clone este repositório numa pasta temporária.
 2. Num projeto, suba a versão do `gpui-kit` e rode `cargo fetch`; os pacotes
-   novos ficam em `~/.cargo/registry/src/*/gpui-pre-<versão>` e
-   `gpui-pre-windows-<versão>` (o erro do patch é esperado até o passo 5).
-3. `git checkout upstream`, troque as pastas `gpui-pre/` e `gpui-pre-windows/`
-   pelas cópias novas (remova `.cargo_vcs_info.json` e `.cargo-ok`) e faça o
-   commit `Base: gpui-pre e gpui-pre-windows <versão>`.
+   novos ficam em `~/.cargo/registry/src/*/gpui-pre-<versão>`,
+   `gpui-pre-windows-<versão>`, `gpui-pre-apple-<versão>` e
+   `gpui-pre-wgpu-<versão>` (o erro do patch é esperado até o passo 5).
+3. `git checkout upstream`, troque as pastas `gpui-pre/`, `gpui-pre-windows/`,
+   `gpui-pre-apple/` e `gpui-pre-wgpu/` pelas cópias novas (remova
+   `.cargo_vcs_info.json` e `.cargo-ok`) e faça o commit
+   `Base: gpui-pre, gpui-pre-windows, gpui-pre-apple e gpui-pre-wgpu <versão>`.
+   O `gpui-pre-apple` traz em `vendor/gpui/src` uma cópia de arquivos do
+   `gpui-pre` (o `build.rs` gera dela o cabeçalho dos shaders Metal): no
+   merge, a struct `Shadow` de `vendor/gpui/src/scene.rs` tem de continuar
+   igual à de `gpui-pre/src/scene.rs`.
 4. `git checkout main` e `git merge upstream`.
 5. Conflitos: mantenha a intenção de cada correção da lista acima. Se o GPUI
    oficial passou a resolver um ponto, fique com a versão oficial e tire o

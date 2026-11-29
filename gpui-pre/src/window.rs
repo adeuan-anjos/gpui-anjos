@@ -5023,6 +5023,11 @@ impl Window {
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
+        // CSS clips an outer box shadow to the outside of the border box, so
+        // the shader leaves out the element's own area, snapped like its
+        // background quad so the two edges meet.
+        let element_bounds = self.snap_bounds(bounds);
+        let element_corner_radii = corner_radii.scale(scale_factor);
         for shadow in shadows {
             if shadow.inset {
                 continue;
@@ -5077,10 +5082,11 @@ impl Window {
                 // Leave room for the tail of the blur.
                 bounds: shape_bounds.dilate(blur_radius * 3.),
                 content_mask,
-                corner_radii: Corners::default(),
+                corner_radii: element_corner_radii,
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
                 shape_corner_radii: shadow_radii.scale(scale_factor),
+                element_bounds,
                 inset: false.into(),
                 pad: 0,
             });
@@ -5126,6 +5132,7 @@ impl Window {
                 color: shadow.color.opacity(opacity),
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
+                element_bounds,
                 inset: true.into(),
                 pad: 0,
             });
