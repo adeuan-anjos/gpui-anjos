@@ -280,7 +280,13 @@ impl Element for UniformList {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let max_items = self.item_count;
-        let item_size = self.measure_item(None, window, cx);
+        // Only the inferred size needs the item measured here; `prepaint`
+        // measures it again for the visible range.
+        let item_size = if matches!(self.sizing_behavior, ListSizingBehavior::Infer) {
+            self.measure_item(None, window, cx)
+        } else {
+            Size::default()
+        };
         let layout_id = self.interactivity.request_layout(
             global_id,
             inspector_id,
