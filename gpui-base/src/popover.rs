@@ -418,17 +418,35 @@ impl RenderOnce for Popover {
                     cx.notify(parent_view_id);
                 }
             })
-            .on_mouse_down(self.mouse_button, {
-                let state = state.clone();
-                move |_, window, cx| {
-                    cx.stop_propagation();
-                    state.update(cx, |state, cx| {
-                        if state.is_open() == open {
-                            state.toggle_open(window, cx);
-                        }
-                    });
-                    cx.notify(parent_view_id);
-                }
+            // The Base UI trigger toggles on click (press and release on it),
+            // not on press. A press while open is a press outside the content,
+            // which closes it first; the release then finds it already closed.
+            .when(self.mouse_button == MouseButton::Left, |this| {
+                this.on_click({
+                    let state = state.clone();
+                    move |_, window, cx| {
+                        state.update(cx, |state, cx| {
+                            if state.is_open() == open {
+                                state.toggle_open(window, cx);
+                            }
+                        });
+                        cx.notify(parent_view_id);
+                    }
+                })
+            })
+            .when(self.mouse_button != MouseButton::Left, |this| {
+                this.on_mouse_down(self.mouse_button, {
+                    let state = state.clone();
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        state.update(cx, |state, cx| {
+                            if state.is_open() == open {
+                                state.toggle_open(window, cx);
+                            }
+                        });
+                        cx.notify(parent_view_id);
+                    }
+                })
             });
         if !open {
             return popup.into_any_element();
