@@ -115,6 +115,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
   22. **`gpui-base`, Popover abre no clique**: o gatilho alterna no clique
       (apertar e soltar sobre ele), como o `Popover.Trigger` do Base UI, e não
       ao apertar o botão; o de botão direito continua no apertar.
+  23. **Desfoque de sombra como no CSS**: o `blur_radius` de uma `BoxShadow`
+      é o raio de desfoque do CSS, e a gaussiana tem desvio padrão de metade
+      dele (CSS Backgrounds 3). Os shaders recebiam o raio como desvio padrão:
+      toda sombra com desfoque saía duas vezes mais espalhada que no
+      navegador (a `shadow-xs` de um botão, 2 px, ia até 6 px do lado).
 
 ## Fazer uma correção nova
 
