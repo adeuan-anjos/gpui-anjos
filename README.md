@@ -112,6 +112,9 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       `Window::focus_at(ponto)` foca o elemento focável de cima naquele ponto
       sem clicar (o foco do teclado chegando nele), para comparar estados de
       foco sem disparar o que abre ao apertar o mouse.
+  22. **`gpui-base`, Popover abre no clique**: o gatilho alterna no clique
+      (apertar e soltar sobre ele), como o `Popover.Trigger` do Base UI, e não
+      ao apertar o botão; o de botão direito continua no apertar.
 
 ## Fazer uma correção nova
 
