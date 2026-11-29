@@ -174,8 +174,11 @@ impl Element for Svg {
                     None => pose.map_or(1., |pose| pose.alpha_factor()),
                 };
 
+                // Sem cor própria, a cor do texto em volta (`currentColor` do SVG no
+                // navegador): o ícone dentro de um botão segue a cor do botão.
+                let current_color = style.text.color.or(Some(window.text_style().color));
                 if let Some((data, path)) = self.data.as_ref().zip(self.data_path.as_ref()) {
-                    if let Some(color) = style.text.color {
+                    if let Some(color) = current_color {
                         window
                             .paint_animated_svg(
                                 bounds,
@@ -189,7 +192,7 @@ impl Element for Svg {
                             .log_err();
                     }
                 } else if let Some((path, color)) =
-                    self.external_path.as_ref().zip(style.text.color)
+                    self.external_path.as_ref().zip(current_color)
                 {
                     let Some(bytes) = window
                         .use_asset::<SvgAsset>(path, cx)
@@ -209,7 +212,7 @@ impl Element for Svg {
                             cx,
                         )
                         .log_err();
-                } else if let Some((path, color)) = self.path.as_ref().zip(style.text.color) {
+                } else if let Some((path, color)) = self.path.as_ref().zip(current_color) {
                     window
                         .paint_animated_svg(
                             bounds,

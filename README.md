@@ -82,6 +82,9 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
   13. **Quebra de linha**: o espaço depois da última palavra não conta para a
       largura, como no CSS; antes, uma palavra que cabia por menos que a
       largura do espaço descia para a linha seguinte.
+  14. **`svg` sem cor**: usa a cor do texto em volta (`currentColor` do
+      navegador). Antes não pintava nada; os ícones precisavam da cor
+      explícita e um ícone dentro de um botão não seguia a cor do botão.
 
 ## Fazer uma correção nova
 
