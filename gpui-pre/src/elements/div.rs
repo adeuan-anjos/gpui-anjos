@@ -2909,6 +2909,14 @@ impl Interactivity {
             .map(|handle| handle.is_focused(window))
             .unwrap_or(false);
 
+        #[cfg(feature = "render-to-image")]
+        if let Some(focus_handle) = self.tracked_focus_handle.clone() {
+            window
+                .next_frame
+                .focusable_hitboxes
+                .push((hitbox.id, focus_handle));
+        }
+
         // If this element can be focused, register a mouse down listener
         // that will automatically transfer focus when hitting the element.
         // This behavior can be suppressed by using `cx.prevent_default()`.

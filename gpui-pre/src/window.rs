@@ -1073,6 +1073,10 @@ pub(crate) struct Frame {
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) inspector_hitboxes: FxHashMap<HitboxId, crate::InspectorElementId>,
     pub(crate) tab_stops: TabStopMap,
+    /// Os elementos focáveis desenhados e a área de clique de cada um
+    /// ([`Window::focus_at`]).
+    #[cfg(feature = "render-to-image")]
+    pub(crate) focusable_hitboxes: Vec<(HitboxId, FocusHandle)>,
 }
 
 #[derive(Clone, Default)]
@@ -1132,6 +1136,8 @@ impl Frame {
             #[cfg(any(feature = "inspector", debug_assertions))]
             inspector_hitboxes: FxHashMap::default(),
             tab_stops: TabStopMap::default(),
+            #[cfg(feature = "render-to-image")]
+            focusable_hitboxes: Vec::new(),
         }
     }
 
@@ -1149,6 +1155,8 @@ impl Frame {
         self.deferred_draws.clear();
         self.tab_stops.clear();
         self.focus = None;
+        #[cfg(feature = "render-to-image")]
+        self.focusable_hitboxes.clear();
 
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -3252,6 +3260,29 @@ impl Window {
     /// Returns the regions of this window obscured by system UI and the keyboard.
     pub fn insets(&self) -> WindowInsets {
         self.platform_window.insets()
+    }
+
+    /// Foca o elemento focável de cima no ponto, como o foco do teclado chegaria
+    /// nele, sem clicar (um clique dispararia o que abre ao apertar o mouse).
+    /// Devolve se havia um. Para ferramentas de comparação visual.
+    #[cfg(feature = "render-to-image")]
+    pub fn focus_at(&mut self, position: Point<Pixels>, cx: &mut App) -> bool {
+        let hit = self.rendered_frame.hit_test(position);
+        let handle = hit.ids.iter().find_map(|id| {
+            self.rendered_frame
+                .focusable_hitboxes
+                .iter()
+                .rev()
+                .find(|(hitbox, _)| hitbox == id)
+                .map(|(_, handle)| handle.clone())
+        });
+        match handle {
+            Some(handle) => {
+                self.focus(&handle, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
