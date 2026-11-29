@@ -266,6 +266,14 @@ impl LineLayout {
                 current_segment = Some(start..end);
             }
 
+            // O espaço no fim da linha não transborda: o CSS o deixa "pendurado"
+            // depois da borda (`white-space: normal`). Medido com o espaço, uma
+            // palavra que cabia por 0,3 px ("small" em 267,2 de 267,48 px) descia
+            // para a linha seguinte no GPUI e não no Chrome.
+            if byte == b' ' {
+                continue;
+            }
+
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
             let width = next_x - last_boundary_x;
 
