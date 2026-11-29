@@ -70,6 +70,12 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       usa a mesma curva com 150 ms fixos (`kConstant` do Chromium), e
       `ScrollHandle::target_offset()` dá o destino da animação em curso, para
       teclas seguidas somarem; `set_offset` cancela a animação.
+  11. **`uniform_list`**: monta também a linha que passa por baixo do espaço
+      interno de baixo (antes a faixa ficava vazia e a linha surgia de
+      repente); usa o espaço interno arredondado ao pixel, como o
+      `Interactivity`, para o fim da rolagem bater com o `max_offset`; mede o
+      primeiro item no layout só no tamanho `Infer`; e um item de altura zero
+      não faz montar a lista inteira a cada quadro.
 
 ## Fazer uma correção nova
 
