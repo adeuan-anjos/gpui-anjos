@@ -52,6 +52,8 @@ zed-rev = "f126950f9d3b62666f97437ae5d4ccac2272c4db"
 
 [features]
 bench = ["bench-support"]
+# `Window::render_to_image` fora dos testes (capturas de comparação visual).
+render-to-image = []
 bench-support = [
     "profiler",
     "dep:criterion",

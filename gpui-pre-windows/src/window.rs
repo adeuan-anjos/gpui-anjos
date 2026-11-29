@@ -515,6 +515,17 @@ impl WindowsWindow {
         if !disable_direct_composition {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
+        // `GPUI_WINDOWS_CLOAKED`: janelas de ferramentas de teste que nunca
+        // aparecem na tela. A janela nasce camuflada pelo DWM (antes de ser
+        // mostrada), sem botão na barra de tarefas nem no Alt+Tab e sem pegar o
+        // foco; para o GPUI ela continua visível e é desenhada normalmente
+        // (capture com `Window::render_to_image`).
+        let cloaked = std::env::var_os("GPUI_WINDOWS_CLOAKED").is_some();
+        if cloaked {
+            dwexstyle = WINDOW_EX_STYLE(dwexstyle.0 & !WS_EX_APPWINDOW.0)
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE;
+        }
 
         let hinstance = get_module_handle();
         let display = if let Some(display_id) = params.display_id {
@@ -570,6 +581,18 @@ impl WindowsWindow {
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
         let this = this.unwrap();
+        if cloaked {
+            let cloak = BOOL::from(true);
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_CLOAK,
+                    &cloak as *const _ as *const _,
+                    std::mem::size_of_val(&cloak) as u32,
+                )
+            }
+            .log_err();
+        }
 
         register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
@@ -1043,7 +1066,7 @@ impl PlatformWindow for WindowsWindow {
             .log_err();
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(feature = "test-support", feature = "render-to-image"))]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
         self.state
             .renderer

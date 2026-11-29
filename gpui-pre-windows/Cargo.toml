@@ -41,6 +41,7 @@ screen-capture = [
     "scap",
 ]
 test-support = ["gpui/test-support"]
+render-to-image = ["gpui/render-to-image"]
 
 [lib]
 name = "gpui_windows"
