@@ -85,6 +85,16 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
   14. **`svg` sem cor**: usa a cor do texto em volta (`currentColor` do
       navegador). Antes não pintava nada; os ícones precisavam da cor
       explícita e um ícone dentro de um botão não seguia a cor do botão.
+  15. **`gpui-base`, `anchor` do Base UI**: `PopupReference` posiciona um
+      `Popup`/`Popover` contra a caixa de outro elemento (o seletor de reação e
+      o menu da barra de ações do chat abrem contra a barra inteira).
+  16. **Altura medida sem arredondar**: a altura de um elemento medido (texto)
+      fica exata; só a largura arredonda para cima. Antes, cada texto ganhava
+      uma fração (43,4 → 43,5 px) e uma conversa somava até 1 px a mais que o
+      Chrome.
+  17. **`text-wrap: balance`**: `TextStyle::text_balance` / `Styled::text_balance`
+      (o `text-balance` do Tailwind), linhas de tamanho parecido em textos de
+      até seis linhas.
 
 ## Fazer uma correção nova
 
