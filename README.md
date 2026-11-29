@@ -100,6 +100,14 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       dispositivo que o arredondamento dava. Antes, cada texto ganhava uma
       fração, e uma fila de textos alinhada ao fim ou centralizada (a dica do
       compositor, uma lista de abas) andava até 1 px.
+  19. **Alinhamento sem o espaço do fim da linha**: numa linha quebrada, os
+      espaços antes da quebra não contam para centralizar ou alinhar à direita
+      (ficam pendurados, como no CSS). Antes, uma linha centrada que terminava
+      num espaço ficava meio espaço à esquerda.
+  20. **Janelas de ferramentas sem tela**: `GPUI_WINDOWS_CLOAKED` cria a janela
+      camuflada pelo DWM (sem aparecer, sem barra de tarefas, sem foco), e o
+      recurso `render-to-image` libera `Window::render_to_image` fora dos
+      testes, para a janela gravar as próprias capturas.
 
 ## Fazer uma correção nova
 
