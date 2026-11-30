@@ -730,6 +730,22 @@ impl ListState {
         state.set_scroll_anchor(Some(scroll_top));
     }
 
+    /// The distance from the top of the list to the top of item `ix`, summing
+    /// the heights measured so far (an unmeasured item counts as its size hint
+    /// or zero), or `None` past the end. Compare it with
+    /// [`Self::scroll_px_offset_for_scrollbar`] to know how far an item above
+    /// the scroll top is, which [`Self::bounds_for_item`] cannot answer.
+    pub fn item_top(&self, ix: usize) -> Option<Pixels> {
+        let state = &*self.0.borrow();
+        if ix > state.items.summary().count {
+            return None;
+        }
+        let (start, ..) = state
+            .items
+            .find::<ListItemSummary, _>((), &Count(ix), Bias::Right);
+        Some(start.height)
+    }
+
     /// Get the bounds for the given item in window coordinates, if it's
     /// been rendered.
     pub fn bounds_for_item(&self, ix: usize) -> Option<Bounds<Pixels>> {
