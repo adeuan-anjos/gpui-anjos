@@ -171,6 +171,19 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       popover aberto o fecha (aperto fora do conteúdo) e o clique desse mesmo
       aperto não o abre de novo. Antes, o quadro desenhado entre apertar e
       soltar dava ao gatilho `open == false`, e o popover reabria.
+  28. **`ListState::item_top(ix)`**: a distância do começo da lista até o
+      alto da linha `ix`, pela soma das alturas já medidas (leitura pura, sem
+      mexer na rolagem). O `bounds_for_item` só responde para linhas a partir
+      da primeira visível; as de cima, medidas na margem de 1000 px, ficavam
+      sem posição. O coss-gpui usa para animar a rolagem até a mensagem
+      citada (`ChatHistory::jump_to`), que quase sempre está acima da tela.
+  29. **`gpui-base`, `Popup::pass_scroll` / `Positioner::occlude_except_scroll`**:
+      o popup continua tapando hover e cliques do que cobre, mas deixa a roda
+      do mouse passar (`HitboxBehavior::BlockMouseExceptScroll`). Usado pela
+      dica (Tooltip) do coss-gpui: rolando a conversa com o touchpad, uma
+      dica que abria embaixo do ponteiro parava a rolagem até o ponteiro se
+      mexer (medido com o roteiro de roda do coss-gpui: 200 px e depois
+      nada; com a correção, 200, 400, 600, 800).
 
 ## Fazer uma correção nova
 

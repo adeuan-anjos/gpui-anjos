@@ -78,6 +78,7 @@ pub struct Positioner {
     on_position: Option<Box<dyn Fn(ResolvedPosition)>>,
     margin: Pixels,
     occlude: bool,
+    pass_scroll: bool,
     children: Vec<AnyElement>,
 }
 
@@ -100,6 +101,7 @@ impl Positioner {
             on_position: None,
             margin: px(4.),
             occlude: false,
+            pass_scroll: false,
             children: Vec::new(),
         }
     }
@@ -116,6 +118,7 @@ impl Positioner {
             on_position: None,
             margin: px(4.),
             occlude: false,
+            pass_scroll: false,
             children: Vec::new(),
         }
     }
@@ -183,6 +186,14 @@ impl Positioner {
     /// the surface's, not the panel underneath.
     pub fn occlude(mut self) -> Self {
         self.occlude = true;
+        self
+    }
+
+    /// Like [`Self::occlude`], but the scroll wheel goes through to what the
+    /// popup covers (`HitboxBehavior::BlockMouseExceptScroll`).
+    pub fn occlude_except_scroll(mut self) -> Self {
+        self.occlude = true;
+        self.pass_scroll = true;
         self
     }
 
@@ -451,7 +462,14 @@ impl Element for Positioner {
         // Ahead of the children so it blocks what is behind the popup without
         // blocking the popup's own content.
         if self.occlude {
-            window.insert_hitbox(position.bounds, HitboxBehavior::BlockMouse);
+            window.insert_hitbox(
+                position.bounds,
+                if self.pass_scroll {
+                    HitboxBehavior::BlockMouseExceptScroll
+                } else {
+                    HitboxBehavior::BlockMouse
+                },
+            );
         }
 
         let offset = position.bounds.origin - bounds.origin;

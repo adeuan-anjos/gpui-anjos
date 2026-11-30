@@ -75,6 +75,7 @@ pub struct Popup {
     reference: Option<PopupReference>,
     trigger: AnyElement,
     content: Option<AnyElement>,
+    pass_scroll: bool,
 }
 
 impl Popup {
@@ -91,7 +92,16 @@ impl Popup {
             reference: None,
             trigger: trigger.into_any_element(),
             content: None,
+            pass_scroll: false,
         }
+    }
+
+    /// The popup still blocks hover and clicks on what it covers, but lets
+    /// the scroll wheel through to it (a tooltip over a scrolling list: the
+    /// list keeps scrolling instead of the wheel stopping dead on the tip).
+    pub fn pass_scroll(mut self) -> Self {
+        self.pass_scroll = true;
+        self
     }
 
     pub fn anchor(mut self, anchor: impl Into<Anchor>) -> Self {
@@ -270,15 +280,16 @@ impl RenderOnce for Popup {
         } else {
             positioner
         };
+        let positioner = positioner.margin(self.margin);
+        // The host blocks the mouse, so no caller has to remember: what a
+        // popup covers belongs to the popup.
+        let positioner = if self.pass_scroll {
+            positioner.occlude_except_scroll()
+        } else {
+            positioner.occlude()
+        };
         root.child(
-            deferred(
-                positioner
-                    .margin(self.margin)
-                    // The host blocks the mouse, so no caller has to remember:
-                    // what a popup covers belongs to the popup.
-                    .occlude()
-                    .child(content),
-            )
+            deferred(positioner.child(content))
             .with_priority(POPUP_PRIORITY),
         )
     }
