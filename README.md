@@ -193,6 +193,14 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       posição debaixo do ponteiro e o polegar fugia dele (medido com o passo
       `drag-thumb` do coss-gpui: até 143 px longe do ponteiro; com a
       correção, 0).
+  31. **`ListState::measure_unmeasured_some(n)`**: mede, no próximo layout,
+      até `n` linhas ainda sem medida, das mais perto da tela para fora,
+      sem mexer no que está na tela. Chamada um pouco a cada quadro, mede a
+      lista inteira sem um quadro longo. O coss-gpui usa (8 por quadro)
+      logo depois de cada página entrar: a barra de rolagem chega sozinha ao
+      tamanho final, e passar o ponteiro nela não a muda mais (medir tudo de
+      uma vez ao passar o ponteiro, a correção 30, encolhia o polegar na hora,
+      de 156 para 37 px, medido com o passo `hover-all` do coss-gpui).
 
 ## Fazer uma correção nova
 
