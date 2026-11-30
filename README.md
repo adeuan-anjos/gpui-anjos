@@ -184,6 +184,15 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       dica que abria embaixo do ponteiro parava a rolagem até o ponteiro se
       mexer (medido com o roteiro de roda do coss-gpui: 200 px e depois
       nada; com a correção, 200, 400, 600, 800).
+  30. **`ListState::measure_unmeasured` e `unmeasured_count`**: mede, no
+      próximo layout, uma vez, toda linha ainda sem medida (o `measure_all`
+      fica ligado para sempre e mede tudo de novo a cada mudança de largura).
+      Durante um arrasto da barra, a altura congelada passa a ser a medida.
+      O coss-gpui chama com o ponteiro na lista, antes de a pessoa pegar o
+      polegar: uma linha acima da tela medida no meio do arrasto mudava a
+      posição debaixo do ponteiro e o polegar fugia dele (medido com o passo
+      `drag-thumb` do coss-gpui: até 143 px longe do ponteiro; com a
+      correção, 0).
 
 ## Fazer uma correção nova
 

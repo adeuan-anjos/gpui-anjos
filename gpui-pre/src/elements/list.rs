@@ -77,6 +77,9 @@ struct StateInner {
     reset: bool,
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
+    /// Set by [`ListState::measure_unmeasured`]: measure every unmeasured
+    /// item on the next layout, once.
+    measure_once: bool,
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
@@ -343,6 +346,7 @@ impl ListState {
             scroll_handler: None,
             reset: false,
             scrollbar_drag_start_height: None,
+            measure_once: false,
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
@@ -777,6 +781,24 @@ impl ListState {
         None
     }
 
+    /// Measure, on the next layout, every item that has not been measured
+    /// yet, once (unlike [`Self::measure_all`], later splices and width
+    /// changes go back to measuring only what is rendered).
+    ///
+    /// Call it before the user drags the scrollbar: items above the viewport
+    /// that get measured during the drag change the scroll offset under the
+    /// pointer, and the thumb drifts away from it. If a drag is in progress,
+    /// the height frozen by [`Self::scrollbar_drag_started`] is updated to
+    /// the measured one.
+    pub fn measure_unmeasured(&self) {
+        self.0.borrow_mut().measure_once = true;
+    }
+
+    /// How many items have not been measured yet.
+    pub fn unmeasured_count(&self) -> usize {
+        self.0.borrow().items.summary().unrendered_count
+    }
+
     /// Call this method when the user starts dragging the scrollbar.
     ///
     /// This will prevent the height reported to the scrollbar from changing during the drag
@@ -1162,6 +1184,37 @@ impl StateInner {
         });
     }
 
+    /// Measures the items that have no size yet, leaving the measuring
+    /// behavior as it is.
+    fn measure_unmeasured_items(
+        &mut self,
+        available_width: Pixels,
+        render_item: &mut RenderItemFn,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.items.summary().unrendered_count == 0 {
+            return;
+        }
+        let available_item_space = size(
+            AvailableSpace::Definite(available_width),
+            AvailableSpace::MinContent,
+        );
+        let mut measured_items = Vec::default();
+        let cursor = self.items.cursor::<Count>(());
+        for (ix, item) in cursor.enumerate() {
+            match item.size() {
+                Some(_) => measured_items.push(item.clone()),
+                None => {
+                    let mut element = render_item(ix, window, cx);
+                    let size = element.layout_as_root(available_item_space, window, cx);
+                    measured_items.push(item.with_measurement(size, self.is_item_ready(ix, cx)));
+                }
+            }
+        }
+        self.items = SumTree::from_iter(measured_items, ());
+    }
+
     fn layout_all_items(
         &mut self,
         available_width: Pixels,
@@ -1450,7 +1503,15 @@ impl StateInner {
         window.transact(|window| {
             match self.measuring_behavior {
                 ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
+                    self.measure_once = false;
                     self.layout_all_items(item_width, render_item, window, cx);
+                }
+                _ if self.measure_once => {
+                    self.measure_once = false;
+                    self.measure_unmeasured_items(item_width, render_item, window, cx);
+                    if self.scrollbar_drag_start_height.is_some() {
+                        self.scrollbar_drag_start_height = Some(self.items.summary().height);
+                    }
                 }
                 _ => {}
             }
