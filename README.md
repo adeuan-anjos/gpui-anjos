@@ -226,6 +226,10 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       primitivo. Medido com `tests/external_texture.rs` e o `media_matrix`
       do coss-gpui: pixels da borda e do centro iguais à referência, sem
       cópia por quadro.
+  34. **Vídeo não é limitado em janela inativa**: com uma textura externa na
+      cena, a janela inativa mantém a cadência do vídeo (como os
+      navegadores); o limite de janela inativa reduzia um vídeo de 60 fps à
+      metade, medido pelo relógio do player do coss-gpui.
 
 ## Fazer uma correção nova
 

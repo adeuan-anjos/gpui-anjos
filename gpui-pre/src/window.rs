@@ -1968,6 +1968,14 @@ impl Window {
                 let force_render =
                     mem::take(&mut deferred_force_render) || request_frame_options.force_render;
 
+                // A video on screen (an external texture, correção 33) keeps its
+                // own frame rate while the window is inactive, as browsers do:
+                // the inactive limit would halve a 60 fps video.
+                let showing_video = handle
+                    .update(&mut cx, |_, window, _| {
+                        !window.rendered_frame.scene.surfaces.is_empty()
+                    })
+                    .unwrap_or(false);
                 let power_state = handle
                     .update(&mut cx, |_, _, cx| (cx.thermal_state(), cx.power_mode()))
                     .with_context(|| {
@@ -1993,7 +2001,7 @@ impl Window {
 
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
-                    should_throttle && !active.get() && !high_rate_input;
+                    should_throttle && !active.get() && !high_rate_input && !showing_video;
                 let (thermal_state, power_mode) =
                     power_state.unwrap_or((ThermalState::Nominal, crate::PowerMode::Unknown));
                 let min_frame_interval = minimum_frame_interval(
