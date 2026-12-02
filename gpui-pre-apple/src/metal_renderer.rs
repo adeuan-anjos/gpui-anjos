@@ -1846,6 +1846,8 @@ mod tests {
             order: 0,
             bounds,
             content_mask: ContentMask { bounds },
+            corner_radii: Default::default(),
+            opacity: 1.,
             image_buffer: image_buffer.clone(),
         });
         drop(image_buffer);

@@ -40,6 +40,7 @@ mod shader_compilation {
             "monochrome_sprite",
             "subpixel_sprite",
             "polychrome_sprite",
+            "surface",
             "backdrop_blur_pass",
             "backdrop_blur",
         ];

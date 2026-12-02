@@ -53,7 +53,22 @@ pub(crate) struct DirectXRenderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+
+    /// Shader views of external textures drawn recently, keyed by the
+    /// texture pointer. Each entry holds a COM reference to its texture, so
+    /// the address cannot be reused by another texture while it is cached.
+    surface_views: Vec<SurfaceView>,
+    frame_index: u64,
 }
+
+struct SurfaceView {
+    texture: ID3D11Texture2D,
+    view: Option<ID3D11ShaderResourceView>,
+    last_used: u64,
+}
+
+/// Frames an unused external texture view survives in the cache.
+const SURFACE_VIEW_FRAMES: u64 = 2;
 
 /// Direct3D objects
 #[derive(Clone)]
@@ -65,6 +80,10 @@ pub(crate) struct DirectXRendererDevices {
     device_context1: Option<ID3D11DeviceContext1>,
     dxgi_device: Option<IDXGIDevice>,
     annotation: Option<ID3DUserDefinedAnnotation>,
+    generation: u64,
+    software: bool,
+    multithread_protected: bool,
+    video_support: bool,
 }
 
 struct DirectXResources {
@@ -77,6 +96,10 @@ struct DirectXResources {
 
     // Cached viewport
     viewport: D3D11_VIEWPORT,
+    // Set again before every frame (correção 33): a producer of external
+    // textures (Media Foundation's TransferVideoFrame) runs on the same
+    // immediate context and may leave its own pipeline state behind.
+    rasterizer_state: ID3D11RasterizerState,
 }
 
 struct DirectXRenderPipelines {
@@ -90,6 +113,9 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    /// External textures (correção 33): the polychrome sprite instance
+    /// layout with an opaque fragment shader.
+    surfaces: PipelineState<PolychromeSprite>,
     backdrop_blur: BackdropBlurPipeline,
 }
 
@@ -97,6 +123,9 @@ struct DirectXGlobalElements {
     global_params_buffer: Option<ID3D11Buffer>,
     batch_params_buffer: Option<ID3D11Buffer>,
     sampler: Option<ID3D11SamplerState>,
+    /// External textures (correção 33): clamped, so scaling never blends
+    /// in the opposite edge of the picture.
+    clamp_sampler: Option<ID3D11SamplerState>,
 }
 
 struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
@@ -130,6 +159,10 @@ impl DirectXRendererDevices {
             dxgi_factory,
             device,
             device_context,
+            generation,
+            software,
+            multithread_protected,
+            video_support,
         } = directx_devices;
         let dxgi_device = if disable_direct_composition {
             None
@@ -147,6 +180,10 @@ impl DirectXRendererDevices {
             device_context1,
             dxgi_device,
             annotation,
+            generation: *generation,
+            software: *software,
+            multithread_protected: *multithread_protected,
+            video_support: *video_support,
         })
     }
 }
@@ -195,6 +232,8 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             skip_draws: false,
+            surface_views: Vec::new(),
+            frame_index: 0,
         })
     }
 
@@ -244,6 +283,14 @@ impl DirectXRenderer {
                 resources.depth_stencil_view.as_ref(),
             );
             device_context.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+            // State nobody else in this renderer sets per draw: restore it in
+            // case an external texture producer changed it (correção 33).
+            device_context.RSSetState(&resources.rasterizer_state);
+            device_context.RSSetScissorRects(None);
+            device_context.IASetInputLayout(None);
+            device_context.GSSetShader(None, None);
+            device_context.HSSetShader(None, None);
+            device_context.DSSetShader(None, None);
             device_context
                 .VSSetConstantBuffers(0, Some(slice::from_ref(&self.globals.global_params_buffer)));
             device_context
@@ -303,6 +350,7 @@ impl DirectXRenderer {
             }
 
             self.direct_composition.take();
+            self.surface_views.clear();
             self.devices.take();
         }
 
@@ -463,7 +511,7 @@ impl DirectXRenderer {
                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(scene, range),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
             }
@@ -483,6 +531,16 @@ impl DirectXRenderer {
             })?;
         }
         self.discard_depth_buffer();
+        // A frame without surfaces lets go of every texture at once: a closed
+        // player's textures must not wait for later frames to be freed.
+        let frame_index = self.frame_index;
+        if scene.surfaces.is_empty() {
+            self.surface_views.clear();
+        } else {
+            self.surface_views
+                .retain(|view| frame_index - view.last_used < SURFACE_VIEW_FRAMES);
+        }
+        self.frame_index += 1;
         Ok(())
     }
 
@@ -768,6 +826,44 @@ impl DirectXRenderer {
             )?;
         }
 
+        if !scene.surfaces.is_empty() {
+            // One sprite per surface, indexed like `scene.surfaces`; the tile
+            // covers the picture part of the texture.
+            let sprites = scene
+                .surfaces
+                .iter()
+                .map(|surface| {
+                    let content = surface.texture.content_size();
+                    PolychromeSprite {
+                        order: surface.order,
+                        pad: 0,
+                        tile: AtlasTile {
+                            texture_id: AtlasTextureId {
+                                index: 0,
+                                kind: AtlasTextureKind::Polychrome,
+                            },
+                            tile_id: TileId(0),
+                            padding: 0,
+                            bounds: Bounds {
+                                origin: Point::default(),
+                                size: content,
+                            },
+                        },
+                        grayscale: false.into(),
+                        opacity: surface.opacity,
+                        bounds: surface.bounds,
+                        content_mask: surface.content_mask,
+                        corner_radii: surface.corner_radii,
+                    }
+                })
+                .collect::<Vec<_>>();
+            self.pipelines.surfaces.update_buffer(
+                &devices.device,
+                &devices.device_context,
+                &sprites,
+            )?;
+        }
+
         Ok(())
     }
 
@@ -913,11 +1009,76 @@ impl DirectXRenderer {
         )
     }
 
-    fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
+    /// External textures (correção 33). A texture of another device or
+    /// format is skipped: drawing it would fail or read garbage.
+    fn draw_surfaces(&mut self, scene: &Scene, range: Range<usize>) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        for index in range {
+            let surface = &scene.surfaces[index];
+            let raw = surface.texture.native_texture();
+            // SAFETY: the source promises a live `ID3D11Texture2D*` while the
+            // scene holds the `ExternalTexture`; we only borrow it here and
+            // take our own reference below.
+            let Some(texture) = (unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }) else {
+                continue;
+            };
+            let frame_index = self.frame_index;
+            let position = self
+                .surface_views
+                .iter()
+                .position(|view| view.texture.as_raw() == raw);
+            let view = match position {
+                Some(position) => {
+                    let entry = &mut self.surface_views[position];
+                    entry.last_used = frame_index;
+                    entry.view.clone()
+                }
+                None => {
+                    let view = surface_view(&devices.device, texture);
+                    self.surface_views.push(SurfaceView {
+                        texture: texture.clone(),
+                        view: view.clone(),
+                        last_used: frame_index,
+                    });
+                    view
+                }
+            };
+            if view.is_none() {
+                continue;
+            }
+            self.pipelines.surfaces.draw_range_with_texture(
+                &devices.device_context,
+                slice::from_ref(&view),
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch params buffer missing")?,
+                slice::from_ref(&self.globals.clamp_sampler),
+                index as u32,
+                1,
+            )?;
+            // The context must not keep a reference to the producer's
+            // texture after its last draw.
+            unsafe {
+                devices.device_context.VSSetShaderResources(0, Some(&[None]));
+                devices.device_context.PSSetShaderResources(0, Some(&[None]));
+            }
         }
         Ok(())
+    }
+
+    /// See [`gpui::Window::external_texture_device`].
+    pub(crate) fn external_texture_device(&self) -> Option<ExternalTextureDevice> {
+        let devices = self.devices.as_ref()?;
+        if !devices.multithread_protected {
+            return None;
+        }
+        Some(ExternalTextureDevice {
+            native_device: devices.device.as_raw(),
+            generation: devices.generation,
+            software: devices.software,
+            video_support: devices.video_support,
+        })
     }
 
     pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
@@ -996,9 +1157,10 @@ impl DirectXResources {
             depth_stencil_view,
             viewport,
         ) = create_resources(devices, &swap_chain, width, height)?;
-        set_rasterizer_state(&devices.device, &devices.device_context)?;
+        let rasterizer_state = set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
+            rasterizer_state,
             swap_chain,
             render_target: Some(render_target),
             render_target_view,
@@ -1084,6 +1246,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let surfaces = PipelineState::new(
+            device,
+            "surface_pipeline",
+            ShaderModule::Surface,
+            4,
+            create_blend_state(device)?,
+        )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
         let backdrop_blur = BackdropBlurPipeline::new(device)?;
 
@@ -1098,6 +1267,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surfaces,
             backdrop_blur,
         })
     }
@@ -1149,10 +1319,29 @@ impl DirectXGlobalElements {
             output
         };
 
+        let clamp_sampler = unsafe {
+            let desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_ALWAYS,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: D3D11_FLOAT32_MAX,
+            };
+            let mut output = None;
+            device.CreateSamplerState(&desc, Some(&mut output))?;
+            output
+        };
+
         Ok(Self {
             global_params_buffer,
             batch_params_buffer,
             sampler,
+            clamp_sampler,
         })
     }
 }
@@ -1980,7 +2169,10 @@ fn create_depth_stencil_texture_and_view(
 }
 
 #[inline]
-fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Result<()> {
+fn set_rasterizer_state(
+    device: &ID3D11Device,
+    device_context: &ID3D11DeviceContext,
+) -> Result<ID3D11RasterizerState> {
     let desc = D3D11_RASTERIZER_DESC {
         FillMode: D3D11_FILL_SOLID,
         CullMode: D3D11_CULL_NONE,
@@ -1999,7 +2191,7 @@ fn set_rasterizer_state(device: &ID3D11Device, device_context: &ID3D11DeviceCont
         state.unwrap()
     };
     unsafe { device_context.RSSetState(&rasterizer_state) };
-    Ok(())
+    Ok(rasterizer_state)
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
@@ -2089,6 +2281,48 @@ fn create_blend_state_for_subpixel_rendering(device: &ID3D11Device) -> Result<ID
 }
 
 #[inline]
+/// A view of an external texture, when it lives on `device` and is a
+/// single-sampled BGRA8 2D texture; `None` (never drawn) otherwise.
+fn surface_view(
+    device: &ID3D11Device,
+    texture: &ID3D11Texture2D,
+) -> Option<ID3D11ShaderResourceView> {
+    let owner = unsafe { texture.GetDevice() }.ok()?;
+    if owner.as_raw() != device.as_raw() {
+        log::warn!("external texture skipped: it belongs to another D3D11 device");
+        return None;
+    }
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { texture.GetDesc(&mut desc) };
+    // The render target is UNORM: an sRGB view would linearize the picture
+    // without encoding it back.
+    let format = match desc.Format {
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
+        other => {
+            log::warn!("external texture skipped: format {other:?} is not BGRA8");
+            return None;
+        }
+    };
+    if desc.SampleDesc.Count != 1 || desc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 == 0 {
+        log::warn!("external texture skipped: not a single-sampled shader resource");
+        return None;
+    }
+    let view_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: format,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+            },
+        },
+    };
+    let mut view = None;
+    unsafe { device.CreateShaderResourceView(texture, Some(&view_desc), Some(&mut view)) }
+        .log_err()?;
+    view
+}
+
 fn create_vertex_shader(device: &ID3D11Device, bytes: &[u8]) -> Result<ID3D11VertexShader> {
     unsafe {
         let mut shader = None;
@@ -2241,6 +2475,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
         BackdropBlurPass,
         BackdropBlur,
     }
@@ -2315,6 +2550,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::Surface => match target {
+                    ShaderTarget::Vertex => SURFACE_VERTEX_BYTES,
+                    ShaderTarget::Fragment => SURFACE_FRAGMENT_BYTES,
                 },
                 ShaderModule::BackdropBlurPass => match target {
                     ShaderTarget::Vertex => BACKDROP_BLUR_PASS_VERTEX_BYTES,
@@ -2404,6 +2643,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::Surface => "surface",
                 ShaderModule::BackdropBlurPass => "backdrop_blur_pass",
                 ShaderModule::BackdropBlur => "backdrop_blur",
             }

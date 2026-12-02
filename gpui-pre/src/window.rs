@@ -5778,8 +5778,51 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
+            corner_radii: Corners::default(),
+            opacity: 1.,
             image_buffer,
         });
+    }
+
+    /// Paint a texture produced outside GPUI (a decoded video frame) into the
+    /// scene for the next frame, at the current z-index, clipped by the
+    /// content mask and rounded by `corner_radii`. The renderer treats it as
+    /// opaque. Only the Windows renderer draws it today (correção 33); see
+    /// [`crate::ExternalTexture`] for the lifetime contract.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub fn paint_external_texture(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        texture: crate::ExternalTexture,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let content_mask = self.snapped_content_mask();
+        let corner_radii = corner_radii
+            .clamp_radii_for_quad_size(bounds.size)
+            .scale(self.scale_factor());
+        let bounds = self.snap_bounds(bounds);
+        let opacity = self.element_opacity();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radii,
+            opacity,
+            texture,
+        });
+    }
+
+    /// The GPU device external textures must be created on, when the
+    /// platform renderer can draw them (Windows: the renderer's D3D11
+    /// device). See [`crate::ExternalTextureDevice`].
+    pub fn external_texture_device(&self) -> Option<crate::ExternalTextureDevice> {
+        self.platform_window.external_texture_device()
     }
 
     /// Removes an image from the sprite atlas.

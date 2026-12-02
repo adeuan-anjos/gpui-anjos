@@ -212,6 +212,20 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       `ManuallyDrop` (o sistema recolhe a memória ao sair). Medido com os
       roteiros de janela `chat-reply`, `history-ink` e `history-reply` do
       coss-gpui: antes, código -1073741811; com a correção, 0.
+  33. **Textura externa no Windows** (`external_texture.rs`,
+      `surface(ExternalTexture)`, `Window::paint_external_texture`,
+      `Window::external_texture_device`): um decodificador (o Media
+      Foundation do player do coss-gpui) entrega o quadro de vídeo numa
+      `ID3D11Texture2D` BGRA criada no próprio dispositivo do renderizador,
+      e a cena a desenha na ordem de pintura, recortada pela máscara, com
+      cantos arredondados e opacidade, sem copiar para a CPU. O shader
+      `surface_fragment` limita a amostragem a meio texel da borda do
+      conteúdo (sem a faixa verde do macrobloco de 16 px). `surface` usa a
+      mesma convenção de tamanho do `img`, para o quadro da GPU e a reserva
+      em CPU ocuparem a mesma caixa. Os outros renderizadores pulam o
+      primitivo. Medido com `tests/external_texture.rs` e o `media_matrix`
+      do coss-gpui: pixels da borda e do centro iguais à referência, sem
+      cópia por quadro.
 
 ## Fazer uma correção nova
 

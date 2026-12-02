@@ -1267,8 +1267,15 @@ pub struct PaintSurface {
     pub order: DrawOrder,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+    /// Rounded corners (drawn by the Windows renderer; correção 33).
+    pub corner_radii: Corners<ScaledPixels>,
+    /// Opacity of the element and its ancestors (correção 33).
+    pub opacity: f32,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    /// A texture produced outside GPUI (correção 33).
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub texture: crate::ExternalTexture,
 }
 
 impl From<PaintSurface> for Primitive {

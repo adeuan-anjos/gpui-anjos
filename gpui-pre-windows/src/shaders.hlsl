@@ -1385,6 +1385,38 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
 
 /*
 **
+**              Surfaces (external textures, correção 33)
+**
+*/
+
+// The polychrome sprite layout and vertex stage over a texture produced
+// outside GPUI (a decoded video frame). The picture is opaque: its alpha is
+// ignored, only the rounded corners and the clip cut it.
+PolychromeSpriteFragmentInput surface_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    return polychrome_sprite_vertex(vertex_id, instance_id);
+}
+
+float4 surface_fragment(PolychromeSpriteFragmentInput input): SV_Target {
+    PolychromeSprite sprite = poly_sprites[input.sprite_id & ~SIMPLE_PRIMITIVE_FLAG];
+    // Keep the bilinear footprint inside the picture: half a texel in from
+    // its edges, so a scaled frame never blends in the padding a decoder
+    // leaves past the content size.
+    float width, height;
+    t_sprite.GetDimensions(width, height);
+    float2 texture_size = float2(width, height);
+    float2 content = float2(sprite.tile.bounds.size);
+    float2 uv = clamp(input.tile_position, 0.5 / texture_size, (content - 0.5) / texture_size);
+    float4 color = float4(t_sprite.Sample(s_sprite, uv).rgb, input.opacity);
+    if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
+        return color;
+    }
+    float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
+    color.a *= saturate(0.5 - distance);
+    return color;
+}
+
+/*
+**
 **              Backdrop blur
 **
 */
