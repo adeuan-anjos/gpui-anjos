@@ -2111,8 +2111,12 @@ mod paint_glyph {
 
     thread_local! {
         /// `None` until first use; `Some(None)` when Direct2D can't draw
-        /// paint glyphs here.
-        static PAINTER: RefCell<Option<Option<Painter>>> = const { RefCell::new(None) };
+        /// paint glyphs here. Never dropped: on the main thread the TLS
+        /// destructors run after `ExitProcess` has torn down the thread pool,
+        /// and releasing the Direct2D software device then frees a pool timer
+        /// that no longer exists (STATUS_INVALID_PARAMETER, 0xC000000D).
+        static PAINTER: std::mem::ManuallyDrop<RefCell<Option<Option<Painter>>>> =
+            const { std::mem::ManuallyDrop::new(RefCell::new(None)) };
         /// The last glyph drawn: the atlas asks for the bounds and then for
         /// the pixels of the same glyph.
         static LAST: RefCell<LastGlyph> = const { RefCell::new(None) };
@@ -2133,13 +2137,14 @@ mod paint_glyph {
         }) {
             return Ok(image);
         }
-        let image = PAINTER.with_borrow_mut(|painter| {
+        let image = PAINTER.with(|painter| {
+            let mut painter = painter.borrow_mut();
             let painter = painter.get_or_insert_with(|| {
                 Painter::new()
                     .inspect_err(|error| log::info!("COLRv1 emoji unavailable: {error:#}"))
                     .ok()
             });
-            match painter {
+            match painter.as_mut() {
                 Some(painter) => draw(painter, factory, glyph_run, origin),
                 None => Ok(None),
             }

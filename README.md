@@ -201,6 +201,17 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       tamanho final, e passar o ponteiro nela não a muda mais (medir tudo de
       uma vez ao passar o ponteiro, a correção 30, encolhia o polegar na hora,
       de 156 para 37 px, medido com o passo `hover-all` do coss-gpui).
+  32. **Pintor dos emojis COLRv1 nunca destruído**: as fábricas Direct2D e
+      WIC do pintor (`direct_write.rs`, `paint_glyph::PAINTER`) ficam num
+      `thread_local` da thread da janela. Na thread principal, os
+      destrutores desse armazenamento rodam depois que o `ExitProcess`
+      desmontou o pool de threads do Windows, e soltar o dispositivo de
+      software do Direct2D libera um timer desse pool que já não existe:
+      o processo terminava com 0xC000000D (-1073741811) depois de fechar
+      a janela, em todo app que desenhou um emoji. O pintor agora fica em
+      `ManuallyDrop` (o sistema recolhe a memória ao sair). Medido com os
+      roteiros de janela `chat-reply`, `history-ink` e `history-reply` do
+      coss-gpui: antes, código -1073741811; com a correção, 0.
 
 ## Fazer uma correção nova
 
