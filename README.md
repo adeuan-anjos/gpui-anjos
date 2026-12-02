@@ -230,6 +230,12 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       cena, a janela inativa mantém a cadência do vídeo (como os
       navegadores); o limite de janela inativa reduzia um vídeo de 60 fps à
       metade, medido pelo relógio do player do coss-gpui.
+  35. **Tipos de arquivo no seletor**: `PathPromptOptions::filters`
+      (`PathPromptFilter`: nome e padrões como `*.png`) vira a caixa de
+      tipos do diálogo do Windows (`SetFileTypes`, o primeiro escolhido);
+      vazio, todos os arquivos, como antes. As outras plataformas ignoram.
+      Quebra quem monta `PathPromptOptions { .. }` literal: acrescente
+      `filters: Vec::new()`. Usado pelo "Fotos e vídeos" do Zapzap.
 
 ## Fazer uma correção nova
 

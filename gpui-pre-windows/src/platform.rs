@@ -1605,6 +1605,31 @@ fn file_open_dialog(
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
         }
 
+        // The file types box, the first one selected (FOS_PICKFOLDERS
+        // ignores it). The strings live until `SetFileTypes` copies them.
+        if !options.filters.is_empty() && !options.directories {
+            let names: Vec<HSTRING> = options
+                .filters
+                .iter()
+                .map(|filter| HSTRING::from(filter.name.as_ref()))
+                .collect();
+            let specs: Vec<HSTRING> = options
+                .filters
+                .iter()
+                .map(|filter| HSTRING::from(filter.patterns.iter().join(";")))
+                .collect();
+            let filters: Vec<Common::COMDLG_FILTERSPEC> = names
+                .iter()
+                .zip(&specs)
+                .map(|(name, spec)| Common::COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(spec.as_ptr()),
+                })
+                .collect();
+            folder_dialog.SetFileTypes(&filters)?;
+            folder_dialog.SetFileTypeIndex(1)?;
+        }
+
         if let Err(error) = folder_dialog.Show(window) {
             if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 return Ok(None);

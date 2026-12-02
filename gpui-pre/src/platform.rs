@@ -3035,6 +3035,19 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// The file types the dialog offers, the first one selected. Empty: every
+    /// file. Each pattern is a shell glob such as `*.png` (Windows only for
+    /// now; the other platforms ignore it).
+    pub filters: Vec<PathPromptFilter>,
+}
+
+/// A file type offered by a file dialog prompt: a name and its patterns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathPromptFilter {
+    /// The name shown in the dialog ("Images and videos").
+    pub name: SharedString,
+    /// Shell globs such as `*.png`.
+    pub patterns: Vec<SharedString>,
 }
 
 /// What kind of prompt styling to show
