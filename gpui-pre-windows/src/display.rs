@@ -235,7 +235,22 @@ fn generate_uuid(device_name: &[u16]) -> Uuid {
     Uuid::new_v5(&Uuid::NAMESPACE_DNS, &name)
 }
 
+/// A escala fixa pedida por `GPUI_WINDOWS_SCALE_FACTOR` (ferramentas de
+/// medição: capturas a 200% numa tela com outra escala), ou `None`.
+pub(crate) fn forced_scale_factor() -> Option<f32> {
+    static FORCED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| {
+        std::env::var("GPUI_WINDOWS_SCALE_FACTOR")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.)
+    })
+}
+
 fn get_scale_factor_for_monitor(monitor: HMONITOR) -> Result<f32> {
+    if let Some(forced) = forced_scale_factor() {
+        return Ok(forced);
+    }
     let mut dpi_x = 0;
     let mut dpi_y = 0;
     unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }?;

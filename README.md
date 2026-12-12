@@ -236,6 +236,13 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       vazio, todos os arquivos, como antes. As outras plataformas ignoram.
       Quebra quem monta `PathPromptOptions { .. }` literal: acrescente
       `filters: Vec::new()`. Usado pelo "Fotos e vídeos" do Zapzap.
+  36. **Escala fixa para ferramentas**: `GPUI_WINDOWS_SCALE_FACTOR` (por
+      exemplo `2`) faz a janela usar essa escala no lugar da do monitor (na
+      criação, no `WM_DPICHANGED` e na escala do monitor). As capturas do
+      coss-gpui e do Zapzap comparam com bases a 200%; numa tela a 150% o
+      texto caía meio pixel ao lado e a comparação de pixels recusava a
+      captura (2160 px no lugar de 2880). Sem a variável, nada muda. Só os
+      scripts das janelas camufladas a definem.
 
 ## Fazer uma correção nova
 
