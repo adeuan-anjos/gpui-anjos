@@ -273,6 +273,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       texto solto da área que rola nos dois eixos, no coss-gpui, deixou de
       quebrar. Desligada, nada muda. Teste
       `min_content_text_is_as_wide_as_its_widest_word`.
+  42. **`List` não esquece as alturas ao mudar de largura**: no primeiro
+      layout e a cada largura nova, as alturas dadas
+      (`reset_with_uniform_height`) e as já medidas viravam zero, e o polegar
+      da barra ocupava a trilha toda até tudo ser medido de novo. Agora ficam
+      como estimativa. Teste `test_known_heights_survive_a_width_change`.
 
 ## Fazer uma correção nova
 

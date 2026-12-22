@@ -1873,7 +1873,10 @@ impl Element for List {
         let padding = content_insets(&style, bounds.size, window.rem_size());
 
         // If the width of the list or the list content insets have changed,
-        // invalidate all cached item heights
+        // invalidate all cached item heights. The last known height of each
+        // item, or the one it was given, stays as its estimate: counting it as
+        // zero shrank the content to the rows on screen, and the scrollbar
+        // thumb filled the whole track until every row was measured again.
         let last_item_width =
             state
                 .last_layout_bounds
@@ -1886,7 +1889,7 @@ impl Element for List {
         {
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: None,
+                    size_hint: item.size_hint(),
                     focus_handle: item.focus_handle(),
                 }),
                 (),
@@ -2443,6 +2446,34 @@ mod test {
             view.into_any_element()
         });
         assert_eq!(state.max_offset_for_scrollbar().y, px(300.));
+    }
+
+    /// The given heights size the scrollbar from the first frame, and neither
+    /// the first layout nor a new width forgets them or the measured ones.
+    #[gpui::test]
+    fn test_known_heights_survive_a_width_change(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(0, crate::ListAlignment::Top, px(0.));
+        state.reset_with_uniform_height(100, px(50.));
+
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| {
+                    div().h(px(50.)).w_full().into_any()
+                })
+                .w_full()
+                .h_full()
+            }
+        }
+
+        let view = cx.update(|_, cx| cx.new(|_| TestView(state.clone())));
+        for width in [100., 200., 150.] {
+            cx.draw(point(px(0.), px(0.)), size(px(width), px(200.)), |_, _| {
+                view.clone().into_any_element()
+            });
+            assert_eq!(state.max_offset_for_scrollbar().y, px(4800.));
+        }
     }
 
     /// Measuring a few items per frame goes outward from the viewport, touches
