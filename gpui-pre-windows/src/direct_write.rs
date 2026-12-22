@@ -493,10 +493,7 @@ impl DirectWriteState {
             let segment_layout =
                 self.layout_line_without_separators(components, segment, font_size, &segment_runs)?;
             for mut run in segment_layout.runs {
-                for glyph in &mut run.glyphs {
-                    glyph.index += text_offset;
-                    glyph.position.x += layout.width;
-                }
+                run.glyphs.translate(text_offset, layout.width);
                 if let Some(last) = layout.runs.last_mut()
                     && last.font_id == run.font_id
                 {
@@ -1470,7 +1467,10 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 context.width += metrics.width;
             }
             if !glyphs.is_empty() {
-                context.runs.push(ShapedRun { font_id, glyphs });
+                context.runs.push(ShapedRun {
+                    font_id,
+                    glyphs: ShapedGlyphs::from_vec(glyphs),
+                });
             }
         } else {
             let color_font = unsafe { font_face.IsColorFont().as_bool() };
@@ -1533,7 +1533,10 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 }
                 glyph_idx += cluster_glyph_count;
             }
-            context.runs.push(ShapedRun { font_id, glyphs });
+            context.runs.push(ShapedRun {
+                font_id,
+                glyphs: ShapedGlyphs::from_vec(glyphs),
+            });
         }
         Ok(())
     }

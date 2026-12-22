@@ -30,6 +30,11 @@ struct DirectXAtlasTexture {
     texture: ID3D11Texture2D,
     view: [Option<ID3D11ShaderResourceView>; 1],
     live_atlas_keys: u32,
+    /// Imagens ficam em texturas só delas: glifos e ícones vivem a sessão
+    /// inteira e, na mesma textura, impediriam que ela fosse devolvida quando
+    /// a última imagem saísse.
+    holds_images: bool,
+    bytes: usize,
 }
 
 impl DirectXAtlas {
@@ -86,17 +91,26 @@ impl PlatformAtlas for DirectXAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.0.lock().remove_where(predicate);
+    }
+
+    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        self.0.lock().texture_bytes(texture_id)
+    }
 }
 
 impl AtlasBackend for DirectXAtlasTextures {
     fn insert(
         &mut self,
         kind: AtlasTextureKind,
+        is_image: bool,
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> anyhow::Result<AtlasTile> {
         let tile = self
-            .allocate(size, kind)
+            .allocate(size, kind, is_image)
             .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
         let texture = self
             .texture(tile.texture_id)
@@ -128,6 +142,10 @@ impl AtlasBackend for DirectXAtlasTextures {
             }
         }
     }
+
+    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
+        self.texture(texture_id).map_or(0, |texture| texture.bytes)
+    }
 }
 
 impl DirectXAtlasTextures {
@@ -135,6 +153,7 @@ impl DirectXAtlasTextures {
         &mut self,
         size: Size<DevicePixels>,
         texture_kind: AtlasTextureKind,
+        is_image: bool,
     ) -> Option<AtlasTile> {
         {
             let textures = match texture_kind {
@@ -146,13 +165,14 @@ impl DirectXAtlasTextures {
             if let Some(tile) = textures
                 .iter_mut()
                 .rev()
+                .filter(|texture| texture.holds_images == is_image)
                 .find_map(|texture| texture.allocate(size))
             {
                 return Some(tile);
             }
         }
 
-        let texture = self.push_texture(size, texture_kind)?;
+        let texture = self.push_texture(size, texture_kind, is_image)?;
         texture.allocate(size)
     }
 
@@ -160,6 +180,7 @@ impl DirectXAtlasTextures {
         &mut self,
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
+        is_image: bool,
     ) -> Option<&mut DirectXAtlasTexture> {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
@@ -240,6 +261,10 @@ impl DirectXAtlasTextures {
             texture,
             view,
             live_atlas_keys: 0,
+            holds_images: is_image,
+            bytes: size.width.0.max(0) as usize
+                * size.height.0.max(0) as usize
+                * bytes_per_pixel as usize,
         };
         if let Some(ix) = index {
             texture_list.textures[ix] = Some(atlas_texture);
