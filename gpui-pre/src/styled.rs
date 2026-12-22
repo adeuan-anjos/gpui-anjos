@@ -98,6 +98,14 @@ pub trait Styled: Sized {
         self
     }
 
+    /// The texts inside can shrink to their widest word when a parent asks
+    /// for its minimum content size, as in browsers (see
+    /// [`TextStyle::text_min_content`](crate::TextStyle::text_min_content)).
+    fn text_min_content(mut self) -> Self {
+        self.text_style().text_min_content = Some(true);
+        self
+    }
+
     /// Sets the truncate overflowing text with an ellipsis (…) at the start if needed.
     /// Typically more adequate for file paths where the end is more important than the beginning.
     /// Note: This doesn't exist in Tailwind CSS.

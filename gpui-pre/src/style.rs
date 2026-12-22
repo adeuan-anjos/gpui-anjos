@@ -500,6 +500,11 @@ pub struct TextStyle {
     /// the narrowest width that still fits it in that many lines, so the
     /// lines come out about the same length, as in browsers.
     pub text_balance: bool,
+
+    /// Under a min-content constraint, a text that wraps is as wide as its
+    /// widest word, as in browsers. Off, it is as wide as the text on a
+    /// single line, so it never shrinks a parent below that.
+    pub text_min_content: bool,
 }
 
 impl Default for TextStyle {
@@ -523,6 +528,7 @@ impl Default for TextStyle {
             text_align: TextAlign::default(),
             line_clamp: None,
             text_balance: false,
+            text_min_content: false,
         }
     }
 }

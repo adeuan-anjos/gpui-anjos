@@ -266,6 +266,13 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       são achadas direto na árvore (`Unmeasured`) e só elas são trocadas. Antes,
       a cada quadro, a lista inteira era copiada e remontada para medir oito
       linhas. Teste `test_measure_unmeasured_some_goes_outward`.
+  41. **Largura mínima do texto como no navegador, onde pedida**:
+      `Styled::text_min_content()`. Sob a restrição min-content, o texto dali
+      mede a palavra mais larga, não o texto numa linha só. A correção 37
+      tirou um acaso do 0.3.14 (a medida anterior respondia no lugar), e o
+      texto solto da área que rola nos dois eixos, no coss-gpui, deixou de
+      quebrar. Desligada, nada muda. Teste
+      `min_content_text_is_as_wide_as_its_widest_word`.
 
 ## Fazer uma correção nova
 

@@ -612,6 +612,26 @@ pub(crate) struct TextMeasure {
 }
 
 impl TextMeasure {
+    /// The width of the widest run of characters without a space, the narrowest
+    /// the text can be without breaking a word.
+    fn widest_word(&self, window: &Window) -> Pixels {
+        let lines = window
+            .text_system()
+            .shape_text(self.text.clone(), self.font_size, &self.runs, None, None)
+            .log_err()
+            .unwrap_or_default();
+        lines
+            .iter()
+            .flat_map(|line| {
+                let layout = &line.layout.unwrapped_layout;
+                line.text.split_whitespace().map(move |word| {
+                    let start = word.as_ptr() as usize - line.text.as_ptr() as usize;
+                    layout.x_for_index(start + word.len()) - layout.x_for_index(start)
+                })
+            })
+            .fold(Pixels::ZERO, Pixels::max)
+    }
+
     /// Takes over the lines `previous` measured, so a text element that hasn't changed
     /// since the last frame can paint without being measured again.
     fn reuse_measurement(&mut self, previous: &mut TextMeasure) -> bool {
@@ -674,6 +694,9 @@ impl TextMeasure {
         let wrap_width = if text_style.white_space == WhiteSpace::Normal {
             known_dimensions.width.or(match available_space.width {
                 crate::AvailableSpace::Definite(x) => Some(x),
+                crate::AvailableSpace::MinContent if text_style.text_min_content => {
+                    Some(self.widest_word(window))
+                }
                 _ => None,
             })
         } else {
@@ -1448,6 +1471,36 @@ fn balance_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[crate::test]
+    fn min_content_text_is_as_wide_as_its_widest_word(cx: &mut crate::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| {
+            let mut measure = |text: &'static str, min_content: bool, width| {
+                let mut measure = TextLayout::default().measurement(text.into(), None, window);
+                measure.text_style.text_min_content = min_content;
+                let space = Size {
+                    width,
+                    height: crate::AvailableSpace::MaxContent,
+                };
+                measure.measure(Size::default(), space, false, window, cx)
+            };
+            let min = crate::AvailableSpace::MinContent;
+            let max = crate::AvailableSpace::MaxContent;
+            let text = "a widest one here";
+            let word = measure("widest", false, max);
+            let whole = measure(text, false, max);
+            assert!(word.width < whole.width);
+            // Off, the minimum is the whole text on one line.
+            assert_eq!(measure(text, false, min), whole);
+            // On, the widest word, over more than one line; the maximum is the same.
+            let narrowest = measure(text, true, min);
+            // A wrapped line takes its wrap width, with the device pixel of slack.
+            assert!((narrowest.width - word.width).abs() <= crate::px(1.));
+            assert!(narrowest.height > whole.height);
+            assert_eq!(measure(text, true, max), whole);
+        });
+    }
 
     #[crate::test]
     fn text_measurement_depends_only_on_its_inputs(cx: &mut crate::TestAppContext) {
