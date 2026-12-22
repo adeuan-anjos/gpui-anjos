@@ -29,7 +29,10 @@ use windows::{
             Power::*,
             SystemInformation::*,
             SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
-            Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
+            Threading::{
+                GetCurrentThread, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT,
+                REASON_CONTEXT_0, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+            },
         },
         UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -441,6 +444,13 @@ impl WindowsPlatform {
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
+                // Esta thread só repassa o sinal do monitor; atrasada por outra
+                // carga do computador, atrasa todos os quadros.
+                unsafe {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)
+                        .context("Failed to raise the vsync thread priority")
+                        .log_err()
+                };
                 let vsync_provider = VSyncProvider::new();
                 loop {
                     let signal_source = vsync_provider.wait_for_vsync();
@@ -1307,12 +1317,14 @@ impl WindowsPlatformInner {
 
     #[inline]
     fn run_foreground_task(&self) -> Option<isize> {
-        const MAIN_TASK_TIMEOUT: u128 = 10;
+        // Metade de um quadro a 240 Hz: com 10 ms, uma fila de tarefas curtas
+        // segurava a janela por dois ou três quadros antes de ceder a vez.
+        const MAIN_TASK_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
         let start = std::time::Instant::now();
         'tasks: loop {
             'timeout_loop: loop {
-                if start.elapsed().as_millis() >= MAIN_TASK_TIMEOUT {
+                if start.elapsed() >= MAIN_TASK_BUDGET {
                     log::debug!("foreground task timeout reached");
                     // we spent our budget on gpui tasks, we likely have a lot of work queued so drain system events first to stay responsive
                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work

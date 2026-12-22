@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::LazyLock,
     time::{Duration, Instant},
 };
@@ -22,9 +23,14 @@ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
 
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
+/// Esperas curtas seguidas até concluir que o compositor parou de esperar pelo
+/// monitor. Uma ou duas são normais: basta esta thread acordar um pouco antes
+/// da atualização seguinte.
+const SHORT_WAITS_BEFORE_FALLBACK: u32 = 3;
 
 pub(crate) struct VSyncProvider {
     interval: Duration,
+    short_waits: Cell<u32>,
     f: Box<dyn Fn() -> bool>,
 }
 
@@ -35,7 +41,11 @@ impl VSyncProvider {
             .log_err()
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
-        Self { interval, f }
+        Self {
+            interval,
+            short_waits: Cell::new(0),
+            f,
+        }
     }
 
     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
@@ -46,16 +56,26 @@ impl VSyncProvider {
         // instead of waiting until vblank when the monitor goes to sleep or is
         // unplugged (nothing to present due to desktop occlusion). We use 1ms as
         // a threshold for the duration of the wait functions and fallback to
-        // Sleep() if it returns before that. This could happen during normal
-        // operation for the first call after the vsync thread becomes non-idle,
-        // but it shouldn't happen often.
-        if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
-            log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
-            std::thread::sleep(self.interval);
-            FrameRequestSource::LocalSchedule
+        // Sleep() if it keeps returning before that.
+        //
+        // A single short wait is not that case: at 240 Hz the whole interval is
+        // 4.2 ms, so waking up a little late makes the next wait legitimately
+        // short. Sleeping then would skip a refresh and turn a small delay into
+        // a dropped frame.
+        if !wait_succeeded {
+            self.short_waits.set(0);
+        } else if elapsed < VSYNC_INTERVAL_THRESHOLD {
+            self.short_waits.set(self.short_waits.get().saturating_add(1));
+            if self.short_waits.get() < SHORT_WAITS_BEFORE_FALLBACK {
+                return FrameRequestSource::NativeCallback;
+            }
         } else {
-            FrameRequestSource::NativeCallback
+            self.short_waits.set(0);
+            return FrameRequestSource::NativeCallback;
         }
+        log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
+        std::thread::sleep(self.interval);
+        FrameRequestSource::LocalSchedule
     }
 }
 
@@ -92,6 +112,7 @@ mod tests {
     fn successful_compositor_wait_reports_native_callback() {
         let provider = VSyncProvider {
             interval: Duration::ZERO,
+            short_waits: Cell::new(0),
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 true
@@ -105,9 +126,28 @@ mod tests {
     }
 
     #[test]
+    fn only_repeated_short_waits_fall_back_to_the_local_schedule() {
+        let provider = VSyncProvider {
+            interval: Duration::ZERO,
+            short_waits: Cell::new(0),
+            f: Box::new(|| true),
+        };
+
+        for _ in 1..SHORT_WAITS_BEFORE_FALLBACK {
+            assert_eq!(
+                provider.wait_for_vsync(),
+                FrameRequestSource::NativeCallback
+            );
+        }
+        assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
+        assert_eq!(provider.wait_for_vsync(), FrameRequestSource::LocalSchedule);
+    }
+
+    #[test]
     fn failed_compositor_wait_reports_local_schedule_even_after_threshold() {
         let provider = VSyncProvider {
             interval: Duration::ZERO,
+            short_waits: Cell::new(0),
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 false

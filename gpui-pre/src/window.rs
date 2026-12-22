@@ -2208,7 +2208,7 @@ impl Window {
                 // The Windows compositor runs at the monitor's fixed rate, so there
                 // is nothing to keep awake there: re-presenting an unchanged scene
                 // for a second after every mouse move only spends CPU and GPU time.
-                let present_for_input_rate = high_rate_input;
+                let present_for_input_rate = high_rate_input && !cfg!(target_os = "windows");
                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
                 let has_demand_besides_animation = invalidator.is_dirty()
                     || force_render

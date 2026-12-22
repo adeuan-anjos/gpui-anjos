@@ -1398,6 +1398,12 @@ impl WindowsWindowInner {
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        // A janela é validada antes do desenho, não depois: a thread do vsync a
+        // invalida de novo a cada atualização do monitor, e um sinal que chega
+        // durante o desenho precisa sobreviver a ele. Validando no fim, esse
+        // sinal se perdia e todo quadro mais longo que o intervalo do monitor
+        // custava dois intervalos (240 Hz viravam 120).
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
@@ -1407,7 +1413,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }
