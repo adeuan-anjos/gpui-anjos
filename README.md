@@ -243,6 +243,29 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       texto caía meio pixel ao lado e a comparação de pixels recusava a
       captura (2160 px no lugar de 2880). Sem a variável, nada muda. Só os
       scripts das janelas camufladas a definem.
+  37. **Partes de desempenho do `gpui-pre` 0.3.16 sobre o 0.3.14**: o cache de
+      layout do Taffy entre quadros, o `BoundsTree` novo, os glifos do texto
+      compartilhados (`ShapedGlyphs`) e o despejo das imagens paradas do atlas
+      (`WindowImageAtlasCache`, aqui com teto de 24 MiB em vez de 64). O
+      `App::drop_image` com `None` alcança também a janela que está sendo
+      atualizada. Só o que não muda API que o GPUI Kit 0.11 usa: a versão do
+      pacote continua 0.3.14. Num merge do 0.3.16 ou de um mais novo, fique com
+      a versão oficial e confira só o teto do atlas.
+  38. **Imagens em texturas próprias no Windows** (`directx_atlas.rs`): cada
+      textura de imagem é solta assim que a imagem sai. Antes uma imagem viva
+      segurava a textura inteira, com as que já tinham saído.
+  39. **Cadência do monitor no Windows**: a janela é validada antes do desenho,
+      não depois (o sinal do monitor que chegava durante o desenho se perdia, e
+      um quadro de 4,3 ms a 240 Hz custava dois intervalos); uma espera curta
+      do compositor não vira mais um `sleep` (só três seguidas); a thread do
+      sinal tem prioridade alta; as tarefas da interface cedem a vez a cada
+      2 ms (eram 10); e mexer o mouse não reapresenta mais por um segundo uma
+      cena que não mudou.
+  40. **`ListState::measure_unmeasured_some(n, tempo)`** (muda a correção 31):
+      além do teto de linhas, um teto de tempo por quadro. As linhas sem medida
+      são achadas direto na árvore (`Unmeasured`) e só elas são trocadas. Antes,
+      a cada quadro, a lista inteira era copiada e remontada para medir oito
+      linhas. Teste `test_measure_unmeasured_some_goes_outward`.
 
 ## Fazer uma correção nova
 
