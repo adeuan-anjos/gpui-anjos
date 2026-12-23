@@ -281,6 +281,11 @@ impl DisplayMap {
         self.wrap_map.prepare_wrap_width(wrap_width);
     }
 
+    /// The wrap rows at another width, leaving the current ones as they are.
+    pub(crate) fn rows_at(&self, wrap_width: Pixels, cx: &mut App) -> usize {
+        self.wrap_map.wrapper().rows_at(wrap_width, cx)
+    }
+
     /// The font and size text is measured in.
     pub(crate) fn font(&self) -> (&Font, Pixels) {
         self.wrap_map.wrapper().font()

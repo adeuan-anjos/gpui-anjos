@@ -297,6 +297,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       cresce para fora da tela. Sem isso, uma prévia que chegava na linha que
       entrava por cima empurrava a lista toda num quadro só. Teste no
       coss-gpui (`tests/list_scroll.rs`).
+  46. **`rows_at` e `rewrap` no campo de texto** (`InputBaseState`): quantas
+      linhas o texto teria noutra largura, e quebrar já na largura que o
+      próximo layout vai dar. O campo pede a altura antes de saber a largura
+      nova; num compositor que muda de forma, o primeiro quadro saía com a
+      altura antiga. Teste no coss-gpui (`tests/composer_wrap.rs`).
 
 ## Fazer uma correção nova
 

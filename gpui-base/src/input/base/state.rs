@@ -835,6 +835,30 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.display_map.ensure_text_prepared(&self.text, cx);
     }
 
+    /// How many rows the text takes in a text area `width` wide (as in [`Self::prewrap`]), without
+    /// changing anything: to choose between two layouts before drawing either. The text must have
+    /// been laid out or prewrapped once.
+    pub fn rows_at(&self, width: Pixels, cx: &mut App) -> usize {
+        if !self.soft_wrap || !self.is_multi_line() {
+            return self.display_map.wrap_row_count();
+        }
+        self.display_map
+            .rows_at((width - RIGHT_MARGIN).max(px(1.)), cx)
+    }
+
+    /// Wrap the text for the `width` the text area is about to have (as in [`Self::prewrap`]),
+    /// also after it was laid out. A layout that gives the input another width asks for its
+    /// height, which follows the rows with auto grow, before the new width is known: without this
+    /// the first frame has the height of the old rows.
+    pub fn rewrap(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if !self.soft_wrap || !self.is_multi_line() {
+            return;
+        }
+        self.display_map
+            .on_layout_changed(Some((width - RIGHT_MARGIN).max(px(1.))), cx);
+        self.mode.update_auto_grow(&self.display_map);
+    }
+
     pub fn diagnostic_popover(&self) -> Option<Rc<crate::input::DiagnosticEntry>> {
         self.diagnostic_popover.clone()
     }

@@ -643,6 +643,34 @@ impl TextWrapper {
         }
     }
 
+    /// The rows the text would take at `wrap_width`, leaving the current ones as they are.
+    pub(crate) fn rows_at(&self, wrap_width: Pixels, cx: &mut App) -> usize {
+        if self.wrap_width == Some(wrap_width)
+            || self.wrap_width.is_some() && self.lines.summary().valid_widths.contains(wrap_width)
+        {
+            return self.len();
+        }
+        let mut other = Self {
+            text: self.text.clone(),
+            font: self.font.clone(),
+            font_size: self.font_size,
+            wrap_width: self.wrap_width,
+            wrapping_indent: self.wrapping_indent,
+            tab_size: self.tab_size,
+            lines: self.lines.clone(),
+            inline_metrics: self.inline_metrics.clone(),
+            width_measurements: self.width_measurements.clone(),
+            monospace: self.monospace.clone(),
+            scratch: WrapScratch::default(),
+            char_widths: CharWidths::default(),
+            #[cfg(test)]
+            fast_non_ascii: self.fast_non_ascii,
+            _initialized: self._initialized,
+        };
+        other.set_wrap_width(Some(wrap_width), cx);
+        other.len()
+    }
+
     pub(crate) fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
         if wrap_width == self.wrap_width {
             return;
