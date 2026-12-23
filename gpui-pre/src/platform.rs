@@ -1118,6 +1118,9 @@ pub struct RequestFrameOptions {
     pub signal_at: Option<Instant>,
     /// Distinguishes native callbacks from local scheduling requests.
     pub signal_source: FrameRequestSource,
+    /// When the monitor refreshes next, on the platforms that know it: the
+    /// clock scroll animations run on ([`crate::Window::frame_time`]).
+    pub frame_at: Option<Instant>,
 }
 
 /// Preserves the first platform frame request time across coalesced notifications.

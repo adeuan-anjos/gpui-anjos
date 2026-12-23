@@ -2614,7 +2614,7 @@ impl Interactivity {
                 && let Some(animation) = ongoing.smooth.as_mut()
             {
                 if animation.owns(*scroll_offset) && !scroll_to_bottom {
-                    let (position, running) = animation.tick(cx.background_executor().now());
+                    let (position, running) = animation.tick(window.frame_time(cx));
                     *scroll_offset = position;
                     if running {
                         window.request_animation_frame();
@@ -3581,7 +3581,7 @@ impl Interactivity {
                             (base.y + delta_y).clamp(-scroll_max.y, px(0.)),
                         );
                         if target != base || (running.is_some() && target != old_scroll_offset) {
-                            let now = cx.background_executor().now();
+                            let now = window.frame_time(cx);
                             ongoing.smooth = Some(match running {
                                 Some(mut animation) => {
                                     animation.retarget(target, now);

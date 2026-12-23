@@ -1523,6 +1523,8 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    /// The monitor refresh the last requested frame is for (`frame_time`).
+    frame_at: Cell<Option<Instant>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2189,6 +2191,7 @@ impl Window {
                 // the inactive limit would halve a 60 fps video.
                 let showing_video = handle
                     .update(&mut cx, |_, window, _| {
+                        window.frame_at.set(request_frame_options.frame_at);
                         !window.rendered_frame.scene.surfaces.is_empty()
                     })
                     .unwrap_or(false);
@@ -2734,6 +2737,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            frame_at: Cell::new(None),
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -3326,6 +3330,35 @@ impl Window {
         // Next-frame callbacks create frame demand without dirtying the
         // window, so the platform's frame source must be woken explicitly.
         self.invalidator.wake_platform();
+    }
+
+    /// The time a scroll animation is at: while drawing, the monitor refresh this frame is for,
+    /// where the platform knows it ([`RequestFrameOptions::frame_at`]), and the present otherwise.
+    ///
+    /// Frames start at uneven moments (up to milliseconds apart from the refresh), but are shown at
+    /// even ones. Positions computed from the moment a frame started move by uneven steps on
+    /// screen: a wheel animation at 240 Hz shook by up to a third of each step.
+    ///
+    /// Outside a draw this is never earlier than the last drawn frame, so an animation can start
+    /// or change course from it without going back.
+    pub fn frame_time(&self, cx: &App) -> Instant {
+        /// A refresh further than this from the present is not this frame's.
+        const LIMIT: Duration = Duration::from_millis(50);
+        let now = cx.background_executor().now();
+        match self.frame_at.get() {
+            Some(frame_at) if frame_at > now => {
+                if frame_at - now <= LIMIT {
+                    frame_at
+                } else {
+                    now
+                }
+            }
+            // A late frame still belongs to its refresh.
+            Some(frame_at) if !self.invalidator.not_drawing() && now - frame_at <= LIMIT => {
+                frame_at
+            }
+            _ => now,
+        }
     }
 
     /// Schedule a frame to be drawn on the next animation frame.

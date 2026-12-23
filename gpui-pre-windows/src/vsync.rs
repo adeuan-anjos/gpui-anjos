@@ -1,6 +1,9 @@
 use std::{
     cell::Cell,
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -10,7 +13,7 @@ use gpui_util::ResultExt;
 use windows::Win32::{
     Foundation::HWND,
     Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo},
-    System::Performance::QueryPerformanceFrequency,
+    System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
 };
 
 static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
@@ -79,12 +82,57 @@ impl VSyncProvider {
     }
 }
 
-fn get_dwm_interval() -> Result<Duration> {
+/// A moment written by the vsync thread and read by the window's, as nanoseconds since the first
+/// use (0 is none).
+#[derive(Default)]
+pub(crate) struct FrameClock(AtomicU64);
+
+static CLOCK_ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+impl FrameClock {
+    pub(crate) fn set(&self, at: Option<Instant>) {
+        let nanos = at.map_or(0, |at| {
+            (at.saturating_duration_since(*CLOCK_ORIGIN).as_nanos() as u64).max(1)
+        });
+        self.0.store(nanos, Ordering::Release);
+    }
+
+    pub(crate) fn get(&self) -> Option<Instant> {
+        match self.0.load(Ordering::Acquire) {
+            0 => None,
+            nanos => Some(*CLOCK_ORIGIN + Duration::from_nanos(nanos)),
+        }
+    }
+}
+
+/// The monitor's next refresh, as the compositor announces it. Right after its signal that is the
+/// refresh the frame about to be drawn is for. The signal itself comes at uneven moments (measured
+/// at 240 Hz: 3.6 to 5.0 ms apart), the refreshes exactly one interval apart.
+pub(crate) fn next_refresh() -> Option<Instant> {
+    let refresh = dwm_timing_info().ok()?.qpcVBlank as i64;
+    let mut ticks = 0;
+    unsafe { QueryPerformanceCounter(&mut ticks) }.ok()?;
+    let now = Instant::now();
+    let nanos = (refresh - ticks) as i128 * 1_000_000_000 / *QPC_TICKS_PER_SECOND as i128;
+    let away = Duration::from_nanos(nanos.unsigned_abs() as u64);
+    if nanos < 0 {
+        now.checked_sub(away)
+    } else {
+        Some(now + away)
+    }
+}
+
+fn dwm_timing_info() -> Result<DWM_TIMING_INFO> {
     let mut timing_info = DWM_TIMING_INFO {
         cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
         ..Default::default()
     };
     unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing_info) }?;
+    Ok(timing_info)
+}
+
+fn get_dwm_interval() -> Result<Duration> {
+    let timing_info = dwm_timing_info()?;
     let interval = retrieve_duration(timing_info.qpcRefreshPeriod, *QPC_TICKS_PER_SECOND);
     // Check for interval values that are impossibly low. A 29 microsecond
     // interval was seen (from a qpcRefreshPeriod of 60).
@@ -107,6 +155,17 @@ fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_clock_keeps_the_last_refresh_or_none() {
+        let clock = FrameClock::default();
+        assert_eq!(clock.get(), None);
+        let at = Instant::now() + Duration::from_millis(4);
+        clock.set(Some(at));
+        assert_eq!(clock.get(), Some(at));
+        clock.set(None);
+        assert_eq!(clock.get(), None);
+    }
 
     #[test]
     fn successful_compositor_wait_reports_native_callback() {

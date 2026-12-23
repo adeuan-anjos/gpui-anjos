@@ -278,6 +278,16 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       (`reset_with_uniform_height`) e as já medidas viravam zero, e o polegar
       da barra ocupava a trilha toda até tudo ser medido de novo. Agora ficam
       como estimativa. Teste `test_known_heights_survive_a_width_change`.
+  43. **A rolagem suave anda no relógio do monitor** (`Window::frame_time`): a
+      posição da animação da roda saía da hora em que o quadro começava a ser
+      desenhado, que varia (a 240 Hz, de 2,9 a 6,1 ms entre quadros), mas cada
+      quadro fica na tela o mesmo tempo: os passos saíam desiguais e o texto
+      tremia. No Windows, a cada sinal do compositor, a thread do vsync lê a
+      próxima atualização do monitor (`qpcVBlank`, a intervalos exatos) e a
+      entrega no pedido do quadro (`RequestFrameOptions::frame_at`). Sem esse
+      relógio (testes, outras plataformas), vale a hora de agora, como antes.
+      Coberto pela medida `tremor do passo` da bancada do Zapzap
+      (`scripts/frontend.ps1 bench -List -Scene history -Single`).
 
 ## Fazer uma correção nova
 

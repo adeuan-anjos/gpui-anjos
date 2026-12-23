@@ -1090,7 +1090,7 @@ impl StateInner {
         if goal == base {
             return;
         }
-        let now = cx.background_executor().now();
+        let now = window.frame_time(cx);
         self.smooth = Some(match running {
             Some(mut smooth) => {
                 let target = smooth.applied + (goal - top);
@@ -1122,7 +1122,7 @@ impl StateInner {
         if smooth.anchor != self.logical_scroll_top() {
             return;
         }
-        let (position, running) = smooth.curve.tick(cx.background_executor().now());
+        let (position, running) = smooth.curve.tick(window.frame_time(cx));
         let step = position.y - smooth.applied;
         smooth.applied = position.y;
         let max = self.scroll_max(height);

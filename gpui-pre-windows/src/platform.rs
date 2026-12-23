@@ -45,6 +45,7 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    frame_at: Arc<FrameClock>,
 }
 
 impl TrackedWindow {
@@ -455,6 +456,10 @@ impl WindowsPlatform {
                 loop {
                     let signal_source = vsync_provider.wait_for_vsync();
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+                    // The local schedule does not follow the monitor.
+                    let frame_at = matches!(signal_source, FrameRequestSource::NativeCallback)
+                        .then(next_refresh)
+                        .flatten();
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -474,6 +479,7 @@ impl WindowsPlatform {
                         break;
                     };
                     for hwnd in all_windows.read().iter() {
+                        hwnd.frame_at.set(frame_at);
                         unsafe {
                             if let Some(signal_at) = signal_at {
                                 if IsWindowVisible(hwnd.as_raw()).as_bool()
@@ -762,6 +768,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_at: window.state.frame_at.clone(),
         });
 
         Ok(Box::new(window))
