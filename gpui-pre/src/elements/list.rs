@@ -552,6 +552,9 @@ impl ListState {
                 focus_handle,
             }
         });
+        let animated = state
+            .smooth
+            .is_some_and(|smooth| smooth.anchor == state.logical_scroll_top());
         state.items = replace_item_range(&state.items, old_range.clone(), replacements);
 
         if let Some(anchor) = state.scroll_anchor.as_mut() {
@@ -568,6 +571,12 @@ impl ListState {
             } else if old_range.end <= anchor.position.item_ix {
                 anchor.position.item_ix = anchor.position.item_ix - old_range.len() + spliced_count;
             }
+        }
+        // The same place has another index: the wheel animation goes on from it. Taken for a
+        // scroll of someone else, items entering above stopped the animation halfway.
+        let top = state.logical_scroll_top();
+        if let Some(smooth) = state.smooth.as_mut().filter(|_| animated) {
+            smooth.anchor = top;
         }
     }
 

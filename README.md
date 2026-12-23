@@ -288,6 +288,10 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       relógio (testes, outras plataformas), vale a hora de agora, como antes.
       Coberto pela medida `tremor do passo` da bancada do Zapzap
       (`scripts/frontend.ps1 bench -List -Scene history -Single`).
+  44. **A animação da roda continua quando linhas entram ou saem acima**
+      (`ListState::splice`): a posição guardada pela animação trocava de índice
+      e ela se dava por interrompida; cada página antiga que entrava parava a
+      rolagem no meio. Teste no coss-gpui (`tests/list_scroll.rs`).
 
 ## Fazer uma correção nova
 
