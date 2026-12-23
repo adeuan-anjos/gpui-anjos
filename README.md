@@ -292,6 +292,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       (`ListState::splice`): a posição guardada pela animação trocava de índice
       e ela se dava por interrompida; cada página antiga que entrava parava a
       rolagem no meio. Teste no coss-gpui (`tests/list_scroll.rs`).
+  45. **`ListState::anchor_cut_item_end()`** (desligado por padrão): a linha
+      cortada pela borda de cima que muda de altura guarda o fim no lugar, e
+      cresce para fora da tela. Sem isso, uma prévia que chegava na linha que
+      entrava por cima empurrava a lista toda num quadro só. Teste no
+      coss-gpui (`tests/list_scroll.rs`).
 
 ## Fazer uma correção nova
 

@@ -90,6 +90,8 @@ struct StateInner {
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
     smooth: Option<ListSmoothScroll>,
+    /// [`ListState::anchor_cut_item_end`].
+    anchor_cut_item_end: bool,
 }
 
 /// A running wheel animation (`List::smooth_wheel_scroll`). It is kept as the
@@ -368,6 +370,7 @@ impl ListState {
             item_measurement_ready: None,
             follow_state: FollowState::default(),
             smooth: None,
+            anchor_cut_item_end: false,
         })))
     }
 
@@ -386,6 +389,16 @@ impl ListState {
     /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
     pub fn measure_all(self) -> Self {
         self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
+        self
+    }
+
+    /// When the item cut by the top edge changes height, keep its end in place instead of its
+    /// start: it grows out of view and nothing being read moves.
+    ///
+    /// By default an image that arrives in an item entering from above pushes the whole list down
+    /// in one frame. Suits lists read from the end, such as a conversation.
+    pub fn anchor_cut_item_end(self) -> Self {
+        self.0.borrow_mut().anchor_cut_item_end = true;
         self
     }
 
@@ -1418,6 +1431,7 @@ impl StateInner {
                 let mut element = render_item(item_index, window, cx);
                 let element_size = element.layout_as_root(available_item_space, window, cx);
                 let ready = self.is_item_ready(item_index, cx);
+                let from = scroll_top;
                 if ix == 0
                     && ready
                     && let Some(anchor) = self.scroll_anchor.as_mut()
@@ -1428,6 +1442,25 @@ impl StateInner {
                         PendingScroll::Proportional(fraction) => element_size.height * fraction,
                     };
                     anchor.position = scroll_top;
+                }
+                if ix == 0
+                    && ready
+                    && self.anchor_cut_item_end
+                    && from.offset_in_item > px(0.)
+                    && let Some(previous) = item.size_hint()
+                    && previous.height != element_size.height
+                    && let Some(anchor) = self.scroll_anchor.as_mut()
+                {
+                    scroll_top.offset_in_item = (from.offset_in_item + element_size.height
+                        - previous.height)
+                        .clamp(px(0.), element_size.height);
+                    anchor.position = scroll_top;
+                    // The wheel animation goes on from here.
+                    if let Some(smooth) = self.smooth.as_mut()
+                        && smooth.anchor == from
+                    {
+                        smooth.anchor = scroll_top;
+                    }
                 }
 
                 if visible_height < available_height {
