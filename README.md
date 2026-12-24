@@ -302,6 +302,15 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       próximo layout vai dar. O campo pede a altura antes de saber a largura
       nova; num compositor que muda de forma, o primeiro quadro saía com a
       altura antiga. Teste no coss-gpui (`tests/composer_wrap.rs`).
+  47. **Quadro novo de vídeo sem redesenhar a janela**
+      (`Window::refresh_external_texture`): cada quadro de uma textura externa
+      (correção 33) refazia layout, prepaint e paint da janela toda, só para
+      trocar a imagem. Agora o produtor reescreve a textura que já está na
+      cena, pelo contexto imediato do dispositivo da janela, e pede só a
+      reapresentação da última cena. Tamanho ou posição diferentes ainda pedem
+      `cx.notify()`. Teste no Disgraçord (`crates/ui/src/stage.rs`). Medido
+      no Disgraçord, vídeo 1080p60 em monitor de 240 Hz: a interface foi de 12%
+      para 7% de um núcleo, sem quadro perdido.
 
 ## Fazer uma correção nova
 

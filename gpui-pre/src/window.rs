@@ -6164,6 +6164,25 @@ impl Window {
         });
     }
 
+    /// Presents the last drawn scene again, without layout, prepaint or paint,
+    /// after the producer rewrote `texture` in place (correção 47). See
+    /// [`crate::ExternalTexture`] for when it may be rewritten.
+    ///
+    /// Returns `false`, doing nothing, when that scene does not show `texture`
+    /// or a draw is in progress: call `cx.notify()` instead. A new content size
+    /// or position also needs `cx.notify()`, whatever this returns.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub fn refresh_external_texture(&self, texture: &crate::ExternalTexture) -> bool {
+        let surfaces = &self.rendered_frame.scene.surfaces;
+        if !self.invalidator.not_drawing() || !surfaces.iter().any(|s| s.texture.ptr_eq(texture)) {
+            return false;
+        }
+        self.needs_present.set(true);
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+        true
+    }
+
     /// The GPU device external textures must be created on, when the
     /// platform renderer can draw them (Windows: the renderer's D3D11
     /// device). See [`crate::ExternalTextureDevice`].

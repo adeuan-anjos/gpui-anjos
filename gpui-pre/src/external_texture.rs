@@ -15,6 +15,16 @@
 //! producer go through the same D3D11 immediate context, which executes them
 //! in submission order: once the scene dropped its clone, the GPU work that
 //! read the texture was already submitted ahead of any new write.
+//!
+//! The same order lets the producer rewrite a texture that is still in the
+//! scene (correção 47), as long as it writes through the immediate context of
+//! the window's device, on the window's thread and never while the renderer is
+//! submitting the scene: the frame already submitted finishes reading first,
+//! and the next one reads the new picture. The monitor shows the swap chain,
+//! never the texture. [`crate::Window::refresh_external_texture`] then presents
+//! the scene again without redrawing the window. The scene keeps the bounds it
+//! was painted with, so another content size or position needs a redraw
+//! (`cx.notify()`).
 
 use crate::{DevicePixels, Size};
 use std::{ffi::c_void, fmt, sync::Arc};
