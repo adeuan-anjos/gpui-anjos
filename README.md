@@ -311,6 +311,11 @@ Credential Manager). Se o `git` funciona e o Cargo não, acrescente
       `cx.notify()`. Teste no Disgraçord (`crates/ui/src/stage.rs`). Medido
       no Disgraçord, vídeo 1080p60 em monitor de 240 Hz: a interface foi de 12%
       para 7% de um núcleo, sem quadro perdido.
+  48. **Foto no aviso do Windows** (`SystemNotification::image`): o aviso do
+      sistema só levava título, texto e botões. Agora aceita uma imagem local
+      (PNG ou JPEG), mostrada redonda ao lado do texto. O arquivo tem de
+      existir enquanto o aviso estiver à vista; o macOS a ignora. Quebra de
+      API: `image: None` nos literais de `SystemNotification`.
 
 ## Fazer uma correção nova
 

@@ -170,6 +170,17 @@ fn toast_document(notification: &SystemNotification) -> windows::core::Result<Xm
         binding.AppendChild(&element)?;
     }
 
+    // Correção 48: a foto de quem mandou, redonda, ao lado do texto. O
+    // caminho vai como URI: um `#`, `%` ou espaço nele não pode ser lido
+    // como parte dela.
+    if let Some(uri) = notification.image.as_deref().and_then(file_uri) {
+        let image = document.CreateElement(h!("image"))?;
+        image.SetAttribute(h!("placement"), h!("appLogoOverride"))?;
+        image.SetAttribute(h!("hint-crop"), h!("circle"))?;
+        image.SetAttribute(h!("src"), &uri.into())?;
+        binding.AppendChild(&image)?;
+    }
+
     if !notification.actions.is_empty() {
         let actions = document.CreateElement(h!("actions"))?;
         toast.AppendChild(&actions)?;
@@ -187,6 +198,24 @@ fn toast_document(notification: &SystemNotification) -> windows::core::Result<Xm
     Ok(document)
 }
 
+/// `C:\a b.png` como `file:///C:/a%20b.png`. Só caminhos com letra de unidade.
+fn file_uri(path: &std::path::Path) -> Option<String> {
+    let path = path.to_str()?.replace('\\', "/");
+    if path.as_bytes().get(1..3) != Some(b":/") {
+        return None;
+    }
+    let mut uri = String::from("file:///");
+    for byte in path.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(byte as char)
+            }
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    Some(uri)
+}
+
 /// Registers the app's AUMID so toasts display correctly for an unpackaged app without a Start Menu shortcut.
 fn register_app_user_model_id(app_identifier: &str, app_name: &str) {
     let result = windows_registry::CURRENT_USER
@@ -194,5 +223,30 @@ fn register_app_user_model_id(app_identifier: &str, app_name: &str) {
         .and_then(|key| key.set_string("DisplayName", app_name));
     if let Err(error) = result {
         log::warn!("failed to register AppUserModelID; notifications may not display: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_goes_round_and_escaped() {
+        let document = toast_document(&SystemNotification {
+            tag: "chat".into(),
+            title: "Ana".into(),
+            body: "Oi".into(),
+            actions: Vec::new(),
+            image: Some(r"C:\Usuários\a b#1.png".into()),
+        })
+        .unwrap();
+        let xml = document.GetXml().unwrap().to_string();
+        assert!(xml.contains(r#"placement="appLogoOverride""#), "{xml}");
+        assert!(xml.contains(r#"hint-crop="circle""#), "{xml}");
+        assert!(
+            xml.contains("file:///C:/Usu%C3%A1rios/a%20b%231.png"),
+            "{xml}"
+        );
+        assert_eq!(file_uri(std::path::Path::new("a.png")), None);
     }
 }

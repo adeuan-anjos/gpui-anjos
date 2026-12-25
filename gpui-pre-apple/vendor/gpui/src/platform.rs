@@ -724,6 +724,11 @@ pub struct SystemNotification {
     /// Buttons offered on the notification. Platforms that cannot display
     /// action buttons show the notification without them.
     pub actions: Vec<SystemNotificationAction>,
+    /// A local picture (PNG or JPEG) that stands for who sent the
+    /// notification, shown cropped to a circle next to the text (correção 48).
+    /// The file must exist while the notification is visible. Platforms
+    /// other than Windows show the notification without it.
+    pub image: Option<std::path::PathBuf>,
 }
 
 /// A button offered on a [`SystemNotification`].
