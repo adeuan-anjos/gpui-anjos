@@ -1,3 +1,4 @@
+// Added by gpui-anjos; see the README at the repository root.
 //! Textures produced outside GPUI (a video decoder, a PDF rasterizer on the
 //! GPU) and drawn by the renderer inside the scene, in paint order, clipped
 //! by the content mask like any other primitive.

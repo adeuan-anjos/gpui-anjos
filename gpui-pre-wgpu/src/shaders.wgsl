@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 /* Functions useful for debugging:
 
 // A heat map color for debugging (blue -> cyan -> green -> yellow -> red).

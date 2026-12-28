@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 // Modified for gpui-pre (snapshot of zed@344bcda): use AccessKit 0.25's TreeInfo type.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;

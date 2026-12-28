@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use etagere::BucketedAtlasAllocator;
 use parking_lot::Mutex;
 use windows::Win32::Graphics::{

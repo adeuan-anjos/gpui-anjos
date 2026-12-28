@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use anyhow::{Context, Result};
 use gpui_util::ResultExt;
 use itertools::Itertools;

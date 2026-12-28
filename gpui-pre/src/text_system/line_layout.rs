@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
 use collections::{FxHashMap, FxHashSet};
 use itertools::Itertools;

@@ -1,5 +1,9 @@
 # gpui-anjos
 
+> **English:** unofficial fork of [GPUI](https://gpui.rs) (from Zed) and of
+> `gpui-base` (from GPUI Kit) with rendering, text, scrolling and Windows fixes.
+> Not affiliated with Zed Industries or Longbridge. Docs in Brazilian Portuguese.
+
 GPUI e `gpui-base` (primitivas do GPUI Kit) com as nossas correções, usados
 pelo coss-gpui e pelo Zapzap. Decisão de
 28/11/2026: as correções ficam **só aqui**, sem PR para o Zed. Quando o GPUI
@@ -28,9 +32,6 @@ elas não entram no grafo: o Cargo só avisa que o patch não foi usado.
 
 O commit usado fica gravado no `Cargo.lock`. Depois de enviar uma correção
 nova, atualize os projetos com `cargo update -p gpui-pre -p gpui-pre-windows -p gpui-base`.
-O repositório é privado: o Cargo usa as credenciais do Git do Windows (Git
-Credential Manager). Se o `git` funciona e o Cargo não, acrescente
-`[net] git-fetch-with-cli = true` ao `.cargo/config.toml` do projeto.
 
 ## Como o histórico está organizado
 
@@ -369,3 +370,8 @@ fica nos testes e medições do coss-gpui.
 ## Licença
 
 Apache-2.0, como o GPUI (veja `gpui-pre/LICENSE-APACHE`).
+
+## Licença
+
+Apache-2.0, a mesma do GPUI e do `gpui-base` (`LICENSE`). As origens e o aviso do
+Chromium estão em `THIRD_PARTY_NOTICES.md`.

@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use crate::{
     AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
     Pixels, Window,

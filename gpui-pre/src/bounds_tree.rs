@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use crate::{Bounds, ScaledPixels, scene::PrimitiveKind};
 use std::cmp::{self, Ordering};
 

@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use crate::{App, EntityId, SharedString, SharedUri, Task};
 use futures::{Future, TryFutureExt};
 use collections::{FxBuildHasher, FxHashSet};

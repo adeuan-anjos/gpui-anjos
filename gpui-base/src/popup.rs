@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{

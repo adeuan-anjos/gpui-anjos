@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #include "alpha_correction.hlsl"
 
 cbuffer GlobalParams: register(b0) {

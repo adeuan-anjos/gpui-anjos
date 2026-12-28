@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 

@@ -1,3 +1,4 @@
+// Added by gpui-anjos; see the README at the repository root.
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;

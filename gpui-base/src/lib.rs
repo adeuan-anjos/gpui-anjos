@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 //! Behavior and infrastructure foundations for GPUI applications.
 //!
 //! Primitives deliberately avoid presentation styles. Layout, positioning,

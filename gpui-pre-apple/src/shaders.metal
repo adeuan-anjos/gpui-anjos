@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #include <metal_stdlib>
 #include <simd/simd.h>
 

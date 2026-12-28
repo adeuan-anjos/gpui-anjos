@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 //! A scrollable list of elements with uniform height, optimized for large lists.
 //! Rather than use the full taffy layout system, uniform_list simply measures
 //! the first element and then lays out all remaining elements in a line based on that

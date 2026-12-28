@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks

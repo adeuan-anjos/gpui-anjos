@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #![cfg_attr(target_family = "wasm", no_main)]
 
 //! Demonstrates posting, replacing, dismissing, and responding to system notifications.

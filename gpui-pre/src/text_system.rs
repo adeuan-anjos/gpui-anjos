@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 mod font_fallbacks;
 mod font_features;
 mod font_variations;

@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 //! Div is the central, reusable element that most GPUI trees will be built from.
 //! It functions as a container for other elements, and provides a number of
 //! useful features for laying out and styling its children as well as binding

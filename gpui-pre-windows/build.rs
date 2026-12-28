@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
 fn main() {

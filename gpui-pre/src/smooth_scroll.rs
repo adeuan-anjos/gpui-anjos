@@ -1,3 +1,6 @@
+// Added by gpui-anjos; see the README at the repository root.
+// The scroll curve is ported from Chromium: Copyright The Chromium Authors,
+// BSD-3-Clause; full text in THIRD_PARTY_NOTICES.md.
 //! Animated mouse-wheel scrolling, ported from Chromium's
 //! `cc/animation/scroll_offset_animation_curve.cc`.
 //!

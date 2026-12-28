@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 //! A text input field that allows the user to enter text.
 //!
 //! Based on the `Input` example from the `gpui` crate.

@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 mod app_menu;
 mod keyboard;
 mod keystroke;

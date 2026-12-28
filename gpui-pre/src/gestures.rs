@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 //! Touch gesture recognition vocabulary.
 //!
 //! GPUI recognizes gestures from raw [`TouchEvent`](crate::TouchEvent)s using

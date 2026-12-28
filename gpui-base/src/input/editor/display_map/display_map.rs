@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 /// DisplayMap: Public facade for Editor/Input display mapping.
 ///
 /// This combines WrapMap and FoldMap to provide a unified API:

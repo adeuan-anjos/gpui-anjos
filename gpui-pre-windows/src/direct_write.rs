@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use std::{
     borrow::Cow,
     ffi::{c_uint, c_void},

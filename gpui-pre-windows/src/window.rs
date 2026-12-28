@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::{

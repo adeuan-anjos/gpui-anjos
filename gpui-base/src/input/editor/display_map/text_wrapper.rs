@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use super::inline_line::InputLine;
 mod char_widths;
 mod measurements;

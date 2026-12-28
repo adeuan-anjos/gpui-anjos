@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 //! The GPUI geometry module is a collection of types and traits that
 //! can be used to describe common units, concepts, and the relationships
 //! between them.

@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
 use collections::FxHashMap;
 use std::{borrow::Cow, iter, ops::Range, sync::Arc};
