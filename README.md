@@ -332,6 +332,13 @@ As demais, da lista abaixo, continuam.
       (PNG ou JPEG), mostrada redonda ao lado do texto. O arquivo tem de
       existir enquanto o aviso estiver à vista; o macOS a ignora. Quebra de
       API: `image: None` nos literais de `SystemNotification`.
+  49. **Mãos aberta e fechada no Windows** (`cursor.rs`): `OpenHand` e
+      `ClosedHand` mostravam a seta, porque o Windows não tem esses cursores.
+      Agora são desenhos nossos (`cursors/draw.py`), no tamanho dos cursores
+      do sistema no monitor do ponteiro. O cursor também passa a mudar com o
+      mouse capturado ou parado: o `WM_SETCURSOR`, que o aplicava, não vem
+      durante um arraste. Conferido numa janela real do coss-gpui: aberta na
+      alça, fechada em todo o arraste, seta depois de soltar.
 
 ## Fazer uma correção nova
 

@@ -1,6 +1,8 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #![cfg(target_os = "windows")]
 
 mod clipboard;
+mod cursor;
 mod destination_list;
 mod dialog;
 mod direct_manipulation;

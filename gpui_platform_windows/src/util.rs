@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 use std::sync::OnceLock;
 
 use gpui_util::ResultExt;
@@ -99,10 +100,17 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     static SIZENWSE: OnceLock<SafeCursor> = OnceLock::new();
     static SIZENESW: OnceLock<SafeCursor> = OnceLock::new();
     static NO: OnceLock<SafeCursor> = OnceLock::new();
+    if let Some(cursor) = crate::cursor::hand_cursor(style) {
+        return Some(cursor);
+    }
     let (lock, name) = match style {
         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => (&IBEAM, IDC_IBEAM),
         CursorStyle::Crosshair => (&CROSS, IDC_CROSS),
-        CursorStyle::PointingHand | CursorStyle::DragLink => (&HAND, IDC_HAND),
+        // The open and closed hands only get here if they could not be created.
+        CursorStyle::PointingHand
+        | CursorStyle::DragLink
+        | CursorStyle::OpenHand
+        | CursorStyle::ClosedHand => (&HAND, IDC_HAND),
         CursorStyle::ResizeLeft
         | CursorStyle::ResizeRight
         | CursorStyle::ResizeLeftRight

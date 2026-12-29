@@ -1181,7 +1181,7 @@ impl WindowsWindowInner {
         None
     }
 
-    fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
+    fn handle_cursor_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let had_cursor = self.state.current_cursor.get().is_some();
 
         self.state.current_cursor.set(if lparam.0 == 0 {
@@ -1190,7 +1190,11 @@ impl WindowsWindowInner {
             Some(HCURSOR(lparam.0 as _))
         });
 
-        if had_cursor != self.state.current_cursor.get().is_some() {
+        // `WM_SETCURSOR` only comes when the mouse moves, and never while a button
+        // holds the capture: a drag would keep the cursor it started with.
+        let ours = self.state.cursor_visible.load(Ordering::Relaxed)
+            && unsafe { GetCapture() == handle || pointer_in_client_area(handle) };
+        if ours || had_cursor != self.state.current_cursor.get().is_some() {
             unsafe { SetCursor(self.state.current_cursor.get()) };
         }
 
@@ -1340,7 +1344,7 @@ impl WindowsWindowInner {
             return None;
         }
         match message {
-            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
+            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(handle, lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
@@ -1770,6 +1774,25 @@ fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) ->
 }
 
 #[inline]
+/// Whether the pointer is over the content of `handle`, not a resize border or
+/// another window.
+fn pointer_in_client_area(handle: HWND) -> bool {
+    let mut point = POINT::default();
+    unsafe {
+        GetCursorPos(&mut point).is_ok()
+            && WindowFromPoint(point) == handle
+            && SendMessageW(
+                handle,
+                WM_NCHITTEST,
+                None,
+                Some(LPARAM(
+                    ((point.y as u16 as isize) << 16) | point.x as u16 as isize,
+                )),
+            )
+            .0 == HTCLIENT as isize
+    }
+}
+
 fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
     unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) as usize }
 }
