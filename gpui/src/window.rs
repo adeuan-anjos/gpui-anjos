@@ -1,3 +1,4 @@
+// Modified by gpui-anjos; see the README at the repository root.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]

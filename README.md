@@ -18,13 +18,18 @@ compilado:
 
 ```toml
 [patch.crates-io]
-gpui-pre = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
-gpui-pre-windows = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
-gpui-base = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
+gpui = { git = "https://github.com/adeuan-anjos/gpui-anjos", rev = "<commit>" }
+gpui_platform_windows = { git = "https://github.com/adeuan-anjos/gpui-anjos", rev = "<commit>" }
+gpui_renderer_d3d11 = { git = "https://github.com/adeuan-anjos/gpui-anjos", rev = "<commit>" }
+gpui-base = { git = "https://github.com/adeuan-anjos/gpui-anjos", rev = "<commit>" }
 # Renderizadores das outras plataformas (Metal no macOS/iOS, WGSL no Linux e na web):
-gpui-pre-apple = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
-gpui-pre-wgpu = { git = "https://github.com/adeuan-anjos/gpui-anjos", branch = "main" }
+gpui_platform_apple = { git = "https://github.com/adeuan-anjos/gpui-anjos", rev = "<commit>" }
+gpui_renderer_wgpu = { git = "https://github.com/adeuan-anjos/gpui-anjos", rev = "<commit>" }
 ```
+
+O branch `gpui-0.3` segue o GPUI oficial 0.3.0 e o `gpui-base` 1.2.0. A `main`
+fica no `gpui-pre` 0.3.14, para quem ainda usa o coss-gpui até a v0.14.1.
+Fixe um commit (`rev`): cada versão do coss-gpui diz qual foi testado.
 
 Sem as duas últimas linhas, um build no macOS ou no Linux usa os shaders
 originais do crates.io, sem as correções de renderização (23 e 25). No Windows
@@ -32,6 +37,16 @@ elas não entram no grafo: o Cargo só avisa que o patch não foi usado.
 
 O commit usado fica gravado no `Cargo.lock`. Depois de enviar uma correção
 nova, atualize os projetos com `cargo update -p gpui-pre -p gpui-pre-windows -p gpui-base`.
+
+## O que mudou na passagem para o GPUI 0.3.0
+
+- **37** (desempenho do 0.3.16) saiu: o oficial a tem.
+- **9, 15, 22, 27 e 29** (popups do `gpui-base`) saíram: moram no coss-gpui
+  (`src/base_popup.rs`).
+- As pastas têm os nomes dos pacotes oficiais, e o renderizador do Windows
+  virou um pacote à parte (`gpui_renderer_d3d11`).
+
+As demais, da lista abaixo, continuam.
 
 ## Como o histórico está organizado
 

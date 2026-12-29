@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result};
 use gpui::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, BackdropBlur, Bounds, DevicePixels,
-    ExternalTextureDevice, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
+    ExternalTextureDevice, GpuSpecs, MonochromeSprite, PaintedPath, PathCurve,
     PathPaint, PathTile, PlatformAtlas, Point, PolychromeSprite, PrimitiveBatch, Quad, Scene,
     SceneBatch, Shadow, Size, SubpixelSprite, TileId, Underline, WindowBackgroundAppearance,
     quad_depth, quad_depth_scale,
