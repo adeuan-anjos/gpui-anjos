@@ -1119,6 +1119,7 @@ pub(crate) struct PrepaintStateIndex {
     dispatch_tree_index: usize,
     accessed_element_states_index: usize,
     line_layout_index: LineLayoutIndex,
+    a11y_nodes_index: usize,
 }
 
 #[derive(Clone, Default)]
@@ -4667,6 +4668,9 @@ impl Window {
         self.tooltip_bounds.take();
 
         self.a11y.sync_active_flag();
+        if self.a11y.needs_every_view() {
+            self.refreshing = true;
+        }
         if self.a11y.is_active() {
             self.a11y.begin_frame();
         }
@@ -5003,10 +5007,13 @@ impl Window {
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             line_layout_index: self.text_system.layout_index(),
+            a11y_nodes_index: self.a11y.nodes.finished_len(),
         }
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        self.a11y
+            .reuse(range.start.a11y_nodes_index..range.end.a11y_nodes_index);
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()

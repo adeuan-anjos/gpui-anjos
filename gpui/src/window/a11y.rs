@@ -109,6 +109,7 @@ use accesskit::{Action, NodeId, TreeUpdate};
 use gpui_util::collections::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -151,6 +152,10 @@ pub(crate) struct A11y {
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
+    /// The mappings of the previous frame, for the views that are reused from it.
+    previous: PreviousMappings,
+    /// Whether the previous frame built a tree, so its nodes can be reused.
+    has_previous_frame: bool,
     /// The window's title, used to label the root node so assistive
     /// technology can tell windows apart.
     window_title: Option<SharedString>,
@@ -163,6 +168,13 @@ pub(crate) struct A11y {
     /// Maps a view's [`EntityId`] to its `Render` type name
     #[cfg(debug_assertions)]
     pub(crate) view_type_names: FxHashMap<EntityId, &'static str>,
+}
+
+#[derive(Default)]
+struct PreviousMappings {
+    focus_ids: FxHashMap<NodeId, FocusId>,
+    node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+    action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
 }
 
 impl A11y {
@@ -179,6 +191,8 @@ impl A11y {
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
+            previous: PreviousMappings::default(),
+            has_previous_frame: false,
             window_title,
             last_focus_without_node: None,
             debug: debug::A11yDebug::default(),
@@ -275,10 +289,39 @@ impl A11y {
 
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
-        self.focus_ids.clear();
-        self.node_bounds.clear();
-        self.action_listeners.clear();
+        self.previous = PreviousMappings {
+            focus_ids: std::mem::take(&mut self.focus_ids),
+            node_bounds: std::mem::take(&mut self.node_bounds),
+            action_listeners: std::mem::take(&mut self.action_listeners),
+        };
         self.nodes.begin_frame(self.window_title.as_ref());
+    }
+
+    /// Records whether this frame builds a tree. Returns `true` if it does and the previous one
+    /// did not: a cached view has no nodes to reuse, so every view must be drawn.
+    pub(crate) fn needs_every_view(&mut self) -> bool {
+        let had_previous_frame =
+            std::mem::replace(&mut self.has_previous_frame, self.active_this_frame);
+        self.active_this_frame && !had_previous_frame
+    }
+
+    /// Repeats the nodes that a view pushed in the previous frame, as children of the current
+    /// node, for a view that is reused instead of drawn.
+    pub(crate) fn reuse(&mut self, range: Range<usize>) {
+        if !self.is_active() {
+            return;
+        }
+        for id in self.nodes.reuse(range) {
+            if let Some(focus_id) = self.previous.focus_ids.remove(&id) {
+                self.focus_ids.insert(id, focus_id);
+            }
+            if let Some(bounds) = self.previous.node_bounds.remove(&id) {
+                self.node_bounds.insert(id, bounds);
+            }
+            if let Some(listeners) = self.previous.action_listeners.remove(&id) {
+                self.action_listeners.insert(id, listeners);
+            }
+        }
     }
 
     /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
@@ -385,8 +428,15 @@ pub(crate) struct A11yNodeBuilder {
     /// pattern, which allows a focused container to act as if a descendant is
     /// focused.
     active_descendant: Option<NodeId>,
+    /// The finished nodes of the previous frame, in the order they were popped, and what it
+    /// reported as focused.
+    previous_nodes: Vec<(NodeId, accesskit::Node)>,
+    previous_focus: Option<NodeId>,
+    previous_active_descendant: Option<NodeId>,
     #[cfg(debug_assertions)]
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
+    #[cfg(debug_assertions)]
+    previous_node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
 }
 
 impl A11yNodeBuilder {
@@ -398,9 +448,72 @@ impl A11yNodeBuilder {
             seen_ids: FxHashSet::default(),
             focus: None,
             active_descendant: None,
+            previous_nodes: Vec::new(),
+            previous_focus: None,
+            previous_active_descendant: None,
             #[cfg(debug_assertions)]
             node_info: FxHashMap::default(),
+            #[cfg(debug_assertions)]
+            previous_node_info: FxHashMap::default(),
         }
+    }
+
+    /// How many nodes are finished: a view's nodes are the ones between this before and after its
+    /// prepaint, since its ancestors are popped later.
+    pub(crate) fn finished_len(&self) -> usize {
+        self.all_nodes.len()
+    }
+
+    /// Repeats a range of finished nodes of the previous frame, and returns their ids.
+    fn reuse(&mut self, range: Range<usize>) -> Vec<NodeId> {
+        let Some(previous) = self.previous_nodes.get_mut(range) else {
+            debug_assert!(false, "reused a11y nodes that are not in the previous frame");
+            return Vec::new();
+        };
+        let nodes: Vec<_> = previous
+            .iter_mut()
+            .map(|(id, node)| {
+                let unknown = accesskit::Node::new(accesskit::Role::Unknown);
+                (*id, std::mem::replace(node, unknown))
+            })
+            .collect();
+        let nested: FxHashSet<NodeId> = nodes
+            .iter()
+            .flat_map(|(_, node)| node.children().iter().copied())
+            .collect();
+
+        let mut ids = Vec::with_capacity(nodes.len());
+        for (id, node) in nodes {
+            if !self.can_push(id) {
+                continue;
+            }
+            if !nested.contains(&id)
+                && let Some(parent) = self.nodes_stack.last_mut()
+            {
+                parent.push_child(id);
+            }
+            #[cfg(debug_assertions)]
+            if let Some(info) = self.previous_node_info.remove(&id) {
+                self.node_info.insert(id, info);
+            }
+            self.all_nodes.push((id, node));
+            ids.push(id);
+        }
+
+        // Moving the focus draws the views that showed it, so a reused view still has it.
+        if let Some(focus) = self.previous_focus.filter(|focus| ids.contains(focus)) {
+            self.set_focus(focus);
+        }
+        if let Some(active) = self.previous_active_descendant
+            && ids.contains(&active)
+            && self.focus == self.previous_focus
+            && self
+                .focus
+                .is_some_and(|focus| self.ids_stack.contains(&focus) || ids.contains(&focus))
+        {
+            self.set_active_descendant(active);
+        }
+        ids
     }
 
     /// Records provenance for a node already pushed this frame. Debug builds only.
@@ -479,7 +592,9 @@ impl A11yNodeBuilder {
         self.nodes_stack.clear();
         self.seen_ids.clear();
         #[cfg(debug_assertions)]
-        self.node_info.clear();
+        {
+            self.previous_node_info = std::mem::take(&mut self.node_info);
+        }
         let mut root_node = accesskit::Node::new(accesskit::Role::Window);
         if let Some(title) = window_title {
             root_node.set_label(title.to_string());
@@ -487,8 +602,8 @@ impl A11yNodeBuilder {
 
         self.ids_stack.push(ROOT_NODE_ID);
         self.nodes_stack.push(root_node);
-        self.focus = None;
-        self.active_descendant = None;
+        self.previous_focus = self.focus.take();
+        self.previous_active_descendant = self.active_descendant.take();
     }
 
     /// Returns whether a node with the given ID has been pushed in this frame.
@@ -578,6 +693,7 @@ impl A11yNodeBuilder {
         };
 
         let nodes = std::mem::take(&mut self.all_nodes);
+        self.previous_nodes.clone_from(&nodes);
         let update = TreeUpdate {
             nodes,
             tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),

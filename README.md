@@ -347,6 +347,9 @@ As demais, da lista abaixo, continuam.
       resposta; o foco muda, e só as que teriam outra resposta são refeitas. O
       clique refaz a view do elemento, e nada quando ele não tem estilo
       `active`. Novo: `Window::refresh_view`.
+  51. **Leitor de tela com views em cache** (`a11y.rs`): uma view reaproveitada
+      sumia da árvore, porque os nós só nasciam ao desenhá-la. Agora os nós
+      dela são repetidos do quadro anterior, com o foco e as ações.
 
 ## Fazer uma correção nova
 

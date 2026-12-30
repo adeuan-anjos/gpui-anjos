@@ -1379,7 +1379,6 @@ mod tests {
             ],
             60.0,
             &[],
-            None,
         );
 
         for i in 0..=6 {
