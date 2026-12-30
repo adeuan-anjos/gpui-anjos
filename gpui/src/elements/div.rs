@@ -3022,6 +3022,11 @@ impl Interactivity {
                     .and_then(|state| state.hover_state.as_ref())
                     .cloned()
             });
+            // What this frame shows: the element may have appeared, or moved, under a still
+            // pointer, and the next move is compared with it.
+            if let Some(hover_state) = &hover_state {
+                hover_state.borrow_mut().element = hitbox.is_hovered(window);
+            }
             let current_view = window.current_view();
 
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {

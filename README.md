@@ -350,6 +350,11 @@ As demais, da lista abaixo, continuam.
   51. **Leitor de tela com views em cache** (`a11y.rs`): uma view reaproveitada
       sumia da árvore, porque os nós só nasciam ao desenhá-la. Agora os nós
       dela são repetidos do quadro anterior, com o foco e as ações.
+  52. **Destaque embaixo do ponteiro parado** (`div.rs`): um elemento com
+      `hover` desenhado já sob o ponteiro nascia aceso e não apagava quando ele
+      saía, porque a comparação partia de "sem destaque", e não do que o quadro
+      pintou. O redesenho total a cada clique escondia. `group_hover` já
+      comparava certo.
 
 ## Fazer uma correção nova
 
