@@ -202,6 +202,11 @@ impl WindowInvalidator {
         }
     }
 
+    /// Marks a view without scheduling a frame or notifying its observers.
+    fn insert_dirty_view(&self, view: EntityId) {
+        self.inner.borrow_mut().dirty_views.insert(view);
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.inner.borrow().dirty
     }
@@ -512,22 +517,19 @@ pub(crate) struct FocusRef {
 impl FocusId {
     /// Obtains whether the element associated with this handle is currently focused.
     pub fn is_focused(&self, window: &Window) -> bool {
-        window.focus == Some(*self)
+        window.read_focus(FocusQuery::Is(*self)) == FocusAnswer::Matches(true)
     }
 
     /// Obtains whether the element associated with this handle contains the focused
     /// element or is itself focused.
-    pub fn contains_focused(&self, window: &Window, cx: &App) -> bool {
-        window
-            .focused(cx)
-            .is_some_and(|focused| self.contains(focused.id, window))
+    pub fn contains_focused(&self, window: &Window, _cx: &App) -> bool {
+        window.read_focus(FocusQuery::Contains(*self)) == FocusAnswer::Matches(true)
     }
 
     /// Obtains whether the element associated with this handle is contained within the
     /// focused element or is itself focused.
-    pub fn within_focused(&self, window: &Window, cx: &App) -> bool {
-        let focused = window.focused(cx);
-        focused.is_some_and(|focused| focused.id.contains(*self, window))
+    pub fn within_focused(&self, window: &Window, _cx: &App) -> bool {
+        window.read_focus(FocusQuery::Within(*self)) == FocusAnswer::Matches(true)
     }
 
     /// Obtains whether this handle contains the given handle in the most recently rendered frame.
@@ -537,6 +539,34 @@ impl FocusId {
             .dispatch_tree
             .focus_contains(*self, other)
     }
+}
+
+/// A question about the focus that a view asked while it was being drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FocusQuery {
+    /// Which element is focused.
+    Focused,
+    /// What contains the focused element, for the actions and key contexts along its path.
+    Path,
+    Is(FocusId),
+    Contains(FocusId),
+    Within(FocusId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FocusAnswer {
+    Focused(Option<FocusId>),
+    Path(SmallVec<[FocusId; 8]>),
+    Matches(bool),
+}
+
+/// What a view asked about the focus the last time it was drawn. When the focus moves, only the
+/// views for which an answer changed are drawn again.
+#[derive(Default)]
+struct FocusReads {
+    /// The draw these questions belong to.
+    draw: u64,
+    answers: FxHashMap<FocusQuery, FocusAnswer>,
 }
 
 /// A handle which can be used to track and manipulate the focused element in a window.
@@ -1547,6 +1577,11 @@ pub struct Window {
     pub(crate) element_id_stack: ElementIdStack,
     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
     pub(crate) rendered_entity_stack: Vec<EntityId>,
+    /// The questions each view asked about the focus while it was drawn.
+    focus_reads: RefCell<FxHashMap<EntityId, FocusReads>>,
+    draw_count: u64,
+    /// This frame was requested only to correct answers about the focus.
+    correcting_focus: bool,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
@@ -2770,6 +2805,9 @@ impl Window {
             element_id_stack: ElementIdStack::default(),
             text_style_stack: Vec::new(),
             rendered_entity_stack: Vec::new(),
+            focus_reads: RefCell::default(),
+            draw_count: 0,
+            correcting_focus: false,
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
@@ -3061,6 +3099,80 @@ impl Window {
         }
     }
 
+    /// Draw `view_id` again on the next frame, along with the views that contain it, and keep
+    /// reusing every other cached view, unlike [`Self::refresh`]. The observers of the entity are
+    /// not called, unlike [`App::notify`].
+    pub fn refresh_view(&mut self, view_id: EntityId) {
+        if self.invalidator.not_drawing() {
+            self.invalidator.insert_dirty_view(view_id);
+            self.invalidator.set_dirty(true);
+        }
+    }
+
+    /// Answers a question about the focus, and remembers it if a view is being drawn, so that the
+    /// view is drawn again when the answer changes.
+    fn read_focus(&self, query: FocusQuery) -> FocusAnswer {
+        let answer = self.answer_focus(query);
+        if let Some(view) = self.rendered_entity_stack.last() {
+            let mut reads = self.focus_reads.borrow_mut();
+            let reads = reads.entry(*view).or_default();
+            if reads.draw != self.draw_count {
+                reads.draw = self.draw_count;
+                reads.answers.clear();
+            }
+            // If the focus moves halfway through the draw, what was drawn first is stale.
+            reads.answers.entry(query).or_insert_with(|| answer.clone());
+        }
+        answer
+    }
+
+    fn answer_focus(&self, query: FocusQuery) -> FocusAnswer {
+        let tree = &self.rendered_frame.dispatch_tree;
+        FocusAnswer::Matches(match query {
+            FocusQuery::Focused => return FocusAnswer::Focused(self.focus),
+            FocusQuery::Path => {
+                return FocusAnswer::Path(
+                    self.focus
+                        .map(|focus| tree.focus_path(focus))
+                        .unwrap_or_default(),
+                );
+            }
+            FocusQuery::Is(id) => self.focus == Some(id),
+            FocusQuery::Contains(id) => {
+                self.focus.is_some_and(|focus| tree.focus_contains(id, focus))
+            }
+            FocusQuery::Within(id) => {
+                self.focus.is_some_and(|focus| tree.focus_contains(focus, id))
+            }
+        })
+    }
+
+    /// Marks the views that were drawn with an answer about the focus that is no longer true.
+    /// Returns whether there is any.
+    fn refresh_views_with_stale_focus(&self) -> bool {
+        let mut any = false;
+        for (view, reads) in self.focus_reads.borrow().iter() {
+            let stale = reads
+                .answers
+                .iter()
+                .any(|(query, answer)| self.answer_focus(*query) != *answer);
+            if stale {
+                self.invalidator.insert_dirty_view(*view);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The focus moved: the next frame dispatches the focus events, and only the views that show
+    /// the focus are drawn again.
+    fn refresh_focus(&mut self) {
+        if self.invalidator.not_drawing() {
+            self.refresh_views_with_stale_focus();
+            self.invalidator.set_dirty(true);
+        }
+    }
+
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;
@@ -3068,6 +3180,7 @@ impl Window {
 
     /// Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
     pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
+        self.read_focus(FocusQuery::Focused);
         self.focus
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
     }
@@ -3095,7 +3208,7 @@ impl Window {
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.clear_pending_keystrokes(cx);
 
-        self.refresh();
+        self.refresh_focus();
     }
 
     /// Remove focus from all elements within this context's window.
@@ -3111,7 +3224,7 @@ impl Window {
         }
         self.focus = None;
         self.sync_native_view_focus();
-        self.refresh();
+        self.refresh_focus();
     }
 
     /// Blur the window and don't allow anything in it to be focused again.
@@ -4164,6 +4277,7 @@ impl Window {
     /// Determine whether the given action is available along the dispatch path to the currently
     /// focused element, or is handled by a global action listener.
     pub fn is_action_available(&self, action: &dyn Action, cx: &App) -> bool {
+        self.read_focus(FocusQuery::Path);
         let node_id =
             self.focus_node_id_in_rendered_frame(self.focused(cx).map(|handle| handle.id));
         self.is_action_available_on_node(action, node_id, cx)
@@ -4277,6 +4391,8 @@ impl Window {
             self.refresh();
         }
         self.invalidate_entities();
+        self.draw_count = self.draw_count.wrapping_add(1);
+        let focus_before_draw = self.focus;
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
         self.invalidator.set_dirty(false);
@@ -4379,6 +4495,7 @@ impl Window {
         let current_focus_path = self.rendered_frame.focus_path();
         let current_window_active = self.rendered_frame.window_active;
         let mut focus_before_listeners = self.focus;
+        let focus_path_changed = previous_focus_path != current_focus_path;
 
         if previous_focus_path != current_focus_path
             || previous_window_active != current_window_active
@@ -4423,7 +4540,22 @@ impl Window {
         // schedule another frame here to render the new focus state and dispatch the
         // resulting focus events.
         if self.focus != focus_before_listeners {
-            self.refresh();
+            self.invalidator.set_dirty(true);
+        }
+        let views = &self.rendered_frame.dispatch_tree;
+        self.focus_reads
+            .get_mut()
+            .retain(|view, _| views.contains_view(*view));
+        // The views were drawn with the tree of the previous frame: an element that was focused
+        // before it was first drawn is only inside its ancestors now. One more frame corrects
+        // them, and only one, in case the tree itself depends on the answer.
+        let corrected = mem::take(&mut self.correcting_focus);
+        if (self.focus != focus_before_draw || focus_path_changed)
+            && !corrected
+            && self.refresh_views_with_stale_focus()
+        {
+            self.correcting_focus = true;
+            self.invalidator.set_dirty(true);
         }
         self.needs_present.set(true);
 
@@ -7985,6 +8117,7 @@ impl Window {
 
     /// Returns the current context stack.
     pub fn context_stack(&self) -> Vec<KeyContext> {
+        self.read_focus(FocusQuery::Path);
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let dispatch_tree = &self.rendered_frame.dispatch_tree;
         dispatch_tree
@@ -7996,6 +8129,7 @@ impl Window {
 
     /// Returns all available actions for the focused element.
     pub fn available_actions(&self, cx: &App) -> Vec<Box<dyn Action>> {
+        self.read_focus(FocusQuery::Path);
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let mut actions = self.rendered_frame.dispatch_tree.available_actions(node_id);
         for action_type in cx.global_action_listeners.keys() {

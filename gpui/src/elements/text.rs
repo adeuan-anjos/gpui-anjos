@@ -1326,7 +1326,7 @@ impl Element for InteractiveText {
                                     }
 
                                     mouse_down.take();
-                                    window.refresh();
+                                    window.refresh_view(current_view);
                                 }
                             },
                         );
@@ -1339,7 +1339,7 @@ impl Element for InteractiveText {
                                     text_layout.index_for_position(event.position)
                             {
                                 mouse_down.set(Some(mouse_down_index));
-                                window.refresh();
+                                window.refresh_view(current_view);
                             }
                         });
                     }

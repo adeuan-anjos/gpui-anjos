@@ -339,6 +339,14 @@ As demais, da lista abaixo, continuam.
       mouse capturado ou parado: o `WM_SETCURSOR`, que o aplicava, não vem
       durante um arraste. Conferido numa janela real do coss-gpui: aberta na
       alça, fechada em todo o arraste, seta depois de soltar.
+  50. **Foco e clique refazem só as views afetadas** (`window.rs`, `div.rs`,
+      `text.rs`): `Window::focus`, `blur`, o aperto e o soltar de qualquer
+      elemento com id e as dicas chamavam `Window::refresh`, que ignora o
+      cache de todas as views. Agora cada view guarda o que perguntou sobre o
+      foco ao ser desenhada (`is_focused`, `contains_focused`, `focused`…) e a
+      resposta; o foco muda, e só as que teriam outra resposta são refeitas. O
+      clique refaz a view do elemento, e nada quando ele não tem estilo
+      `active`. Novo: `Window::refresh_view`.
 
 ## Fazer uma correção nova
 
