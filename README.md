@@ -355,6 +355,10 @@ As demais, da lista abaixo, continuam.
       saía, porque a comparação partia de "sem destaque", e não do que o quadro
       pintou. O redesenho total a cada clique escondia. `group_hover` já
       comparava certo.
+  53. **Barra de título em cache** (`window.rs`): as áreas de arrastar a janela e
+      dos botões dela continuam valendo quando a view em que estão é
+      reaproveitada. Antes, a janela só se arrastava no quadro em que a barra
+      era desenhada. O oficial tem o mesmo defeito.
 
 ## Fazer uma correção nova
 

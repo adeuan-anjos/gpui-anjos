@@ -92,6 +92,16 @@ impl HasDisplayHandle for TestWindow {
 }
 
 impl TestWindow {
+    /// A área da janela (barra de título, fechar) que o sistema acharia embaixo do
+    /// ponteiro.
+    #[cfg(test)]
+    pub(crate) fn window_control_area(&self) -> Option<WindowControlArea> {
+        let mut callback = self.0.lock().hit_test_window_control_callback.take()?;
+        let area = callback();
+        self.0.lock().hit_test_window_control_callback = Some(callback);
+        area
+    }
+
     #[cfg(feature = "bench-support")]
     pub(crate) fn take_gpu_stats(&self) -> anyhow::Result<crate::GpuStats> {
         match self.0.lock().renderer.as_mut() {

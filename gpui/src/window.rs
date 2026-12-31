@@ -1134,6 +1134,7 @@ pub(crate) struct PaintIndex {
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
     painted_images_index: usize,
+    window_controls_index: usize,
 }
 
 impl Frame {
@@ -5077,6 +5078,7 @@ impl Window {
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
             painted_images_index: self.next_frame.painted_images.len(),
+            window_controls_index: self.next_frame.window_control_hitboxes.len(),
         }
     }
 
@@ -5127,6 +5129,12 @@ impl Window {
         self.next_frame.painted_images.extend_from_slice(
             &self.rendered_frame.painted_images
                 [range.start.painted_images_index..range.end.painted_images_index],
+        );
+        // A área de arrastar a janela e os botões dela: sem isto, uma barra de título em
+        // cache só respondia no quadro em que era desenhada.
+        self.next_frame.window_control_hitboxes.extend_from_slice(
+            &self.rendered_frame.window_control_hitboxes
+                [range.start.window_controls_index..range.end.window_controls_index],
         );
     }
 
@@ -12792,6 +12800,119 @@ mod inspector_tests {
             }
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+}
+
+#[cfg(test)]
+mod cached_view_tests {
+    use crate::{
+        AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+        MouseButton, ParentElement as _, Pixels, Render, StyleRefinement, Styled as _,
+        TestAppContext, VisualContext as _, VisualTestContext, Window, WindowControlArea, div,
+        point, px, red,
+    };
+
+    /// Uma janela com a barra de título dentro de uma view em cache, e uma vizinha que
+    /// se redesenha.
+    struct TitleBarRoot {
+        shell: Entity<TitleBar>,
+        neighbor: Entity<Block>,
+    }
+
+    impl Render for TitleBarRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .flex()
+                // A vizinha vem antes: o que ela desenha muda os índices da barra.
+                .child(self.neighbor.clone())
+                .child(
+                    self.shell
+                        .clone()
+                        .cached(StyleRefinement::default().size(px(100.))),
+                )
+        }
+    }
+
+    struct TitleBar;
+
+    impl Render for TitleBar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .h(px(20.))
+                        .window_control_area(WindowControlArea::Drag),
+                )
+                .child(
+                    div()
+                        .h(px(20.))
+                        .window_control_area(WindowControlArea::Close),
+                )
+        }
+    }
+
+    /// Tantos quadrados que respondem ao clique quanto o app pedir.
+    struct Block {
+        squares: usize,
+        renders: usize,
+    }
+
+    impl Render for Block {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            div().size(px(100.)).children((0..self.squares).map(|_| {
+                div()
+                    .size(px(10.))
+                    .bg(red())
+                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+            }))
+        }
+    }
+
+    #[gpui::test]
+    fn test_cached_views_keep_their_window_control_areas(cx: &mut TestAppContext) {
+        let shell = cx.new(|_| TitleBar);
+        let neighbor = cx.new(|_| Block {
+            squares: 1,
+            renders: 0,
+        });
+        let (root, cx) = cx.add_window_view(|_, _| TitleBarRoot {
+            shell,
+            neighbor: neighbor.clone(),
+        });
+        let window = cx.window_handle();
+        let areas = |cx: &mut VisualTestContext| {
+            [10., 30., 60.].map(|y| {
+                cx.simulate_mouse_move(point(px(150.), px(y)), None, Default::default());
+                cx.test_window(window).window_control_area()
+            })
+        };
+        let expected = [
+            Some(WindowControlArea::Drag),
+            Some(WindowControlArea::Close),
+            None,
+        ];
+        assert_eq!(areas(cx), expected);
+        for squares in [5, 2, 9, 0] {
+            // Só a vizinha se redesenha; a barra vem do quadro anterior, também de um que
+            // já era reaproveitado.
+            for _ in 0..2 {
+                neighbor.update(cx, |neighbor, cx| {
+                    neighbor.squares = squares;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert_eq!(areas(cx), expected, "{squares} quadrados na vizinha");
+            }
+        }
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(areas(cx), expected);
+        // Reaproveitar não acumula: uma por área.
+        cx.update(|window, _| {
+            assert_eq!(window.rendered_frame.window_control_hitboxes.len(), 2);
+        });
     }
 }
 
