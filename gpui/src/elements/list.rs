@@ -1848,8 +1848,18 @@ impl StateInner {
 
         self.follow_state.stop_following();
 
+        // The end of the thumb's track is the end of the list, wherever the
+        // heights measured during the drag put it: taken as a distance from
+        // the top, it could leave the last items out of reach.
+        let thumb_max = self.max_scroll_offset();
+        let at_the_end = thumb_max > px(0.) && -point.y >= thumb_max - px(1.);
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.set_scroll_anchor(None);
+        } else if self.alignment == ListAlignment::Top && at_the_end {
+            self.set_scroll_anchor(Some(ListOffset {
+                item_ix: self.items.summary().count,
+                offset_in_item: px(0.),
+            }));
         } else {
             self.set_scroll_anchor(Some(self.list_offset_at_y(new_scroll_top)));
         }
@@ -2333,6 +2343,42 @@ mod test {
                 "{ix}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn test_dragging_to_the_end_shows_the_last_item(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, crate::ListAlignment::Top, px(0.));
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |ix, _, _| {
+                    let height = if ix < 200 { 20. } else { 50. };
+                    div().h(px(height)).w_full().into_any()
+                })
+                .size_full()
+            }
+        }
+        let mut draw = || {
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
+                cx.new(|_| TestView(state.clone())).into_any_element()
+            });
+            state.bounds_for_item(999).map(|last| last.bottom())
+        };
+        draw();
+        state.estimate_unknown_heights();
+        state.scrollbar_drag_started();
+        let end = -state.max_offset_for_scrollbar().y;
+        state.set_offset_from_scrollbar(point(px(0.), end));
+        assert_eq!(draw(), Some(px(100.)), "dragging");
+        assert_eq!(draw(), Some(px(100.)), "resting at the end");
+        state.scrollbar_drag_ended();
+        assert_eq!(draw(), Some(px(100.)), "released");
+        // Anywhere else is still a distance from the top.
+        state.scrollbar_drag_started();
+        state.set_offset_from_scrollbar(point(px(0.), px(-500.)));
+        draw();
+        assert_eq!(state.logical_scroll_top().item_ix, 25);
     }
 
     #[gpui::test]

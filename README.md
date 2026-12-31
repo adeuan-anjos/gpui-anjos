@@ -369,6 +369,9 @@ As demais, da lista abaixo, continuam.
       inteira (100 mil linhas: ~2 ms por quadro). Novos:
       `unknown_height_count` e `estimate_unknown_heights`, que dá às linhas
       sem altura a média das outras.
+  56. **Arrastar a barra até o fim** (`list.rs`): numa lista alinhada pelo
+      topo, o fim da trilha é o fim da lista. Antes, com alturas estimadas
+      menores que as reais, as últimas linhas ficavam fora de alcance.
 
 ## Fazer uma correção nova
 
