@@ -363,6 +363,12 @@ As demais, da lista abaixo, continuam.
       reaproveitada se o que ela guardou é do quadro anterior. Antes, desenhar
       a de fora sem cache depois de alguns quadros reaproveitados repetia
       pedaços de outra view ou derrubava o app.
+  55. **Lista de alturas variáveis e a largura** (`list.rs`): mudar a largura
+      só troca as linhas já medidas; as outras partes da árvore ficam como
+      estão. Antes, cada quadro de um redimensionamento refazia a lista
+      inteira (100 mil linhas: ~2 ms por quadro). Novos:
+      `unknown_height_count` e `estimate_unknown_heights`, que dá às linhas
+      sem altura a média das outras.
 
 ## Fazer uma correção nova
 

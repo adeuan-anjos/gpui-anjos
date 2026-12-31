@@ -326,7 +326,8 @@ struct ListItemSummary {
     count: usize,
     height: Pixels,
     has_focus_handles: bool,
-    has_unknown_height: bool,
+    /// Items without a size nor a hint, which count as zero in `height`.
+    unknown_height_count: usize,
     unrendered_count: usize,
 }
 
@@ -339,6 +340,14 @@ struct Height(Pixels);
 /// How many of the items before a position have not been measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Unmeasured(usize);
+
+/// How many of the items before a position have been measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct MeasuredCount(usize);
+
+/// How many of the items before a position have neither a size nor a hint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct UnknownHeight(usize);
 
 /// How much measuring one layout may do outside of the visible items.
 #[derive(Clone, Copy)]
@@ -528,7 +537,7 @@ impl ListState {
         let state = self.0.borrow();
         let bounds = state.last_layout_bounds?;
         let summary = state.items.summary();
-        if summary.has_unknown_height {
+        if summary.unknown_height_count > 0 {
             return None;
         }
         let padding = state.last_padding.unwrap_or_default();
@@ -851,6 +860,32 @@ impl ListState {
         self.0.borrow().items.summary().unrendered_count
     }
 
+    /// How many items have neither a size nor a hint: they count as zero in
+    /// the height of the list, and the scrollbar thumb comes out too long.
+    pub fn unknown_height_count(&self) -> usize {
+        self.0.borrow().items.summary().unknown_height_count
+    }
+
+    /// Gives the items without a size nor a hint the average height of the
+    /// others, as their hint: the scrollbar of a long list is about right
+    /// without measuring every item. Does nothing while no height is known.
+    pub fn estimate_unknown_heights(&self) {
+        let mut state = self.0.borrow_mut();
+        let summary = state.items.summary();
+        let unknown = summary.unknown_height_count;
+        let known = summary.count - unknown;
+        if unknown == 0 || known == 0 {
+            return;
+        }
+        let hint = Some(size(px(0.), summary.height / known as f32));
+        state.items = replace_counted(&state.items, unknown, UnknownHeight, |item| {
+            item.size_hint().is_none().then(|| ListItem::Unmeasured {
+                size_hint: hint,
+                focus_handle: item.focus_handle(),
+            })
+        });
+    }
+
     /// Call this method when the user starts dragging the scrollbar.
     ///
     /// This will prevent the height reported to the scrollbar from changing during the drag
@@ -958,6 +993,38 @@ fn replace_item_range(
     let mut result = cursor.slice(&Count(range.start), Bias::Right);
     cursor.seek_forward(&Count(range.end), Bias::Right);
     result.extend(replacements, ());
+    result.append(cursor.suffix(), ());
+    result
+}
+
+/// Replaces the `total` items that `D` counts (the ones `replace` returns
+/// `Some` for), keeping whole the subtrees between them: the cost follows the
+/// items replaced, not the length of the list.
+fn replace_counted<D>(
+    items: &SumTree<ListItem>,
+    total: usize,
+    at: fn(usize) -> D,
+    replace: impl Fn(&ListItem) -> Option<ListItem>,
+) -> SumTree<ListItem>
+where
+    D: Ord + for<'a> sum_tree::Dimension<'a, ListItemSummary>,
+{
+    let mut cursor = items.cursor::<D>(());
+    let mut result = SumTree::new(());
+    let mut replaced = 0;
+    while replaced < total {
+        result.append(cursor.slice(&at(replaced), Bias::Right), ());
+        let mut run = Vec::new();
+        while let Some(item) = cursor.item().and_then(&replace) {
+            run.push(item);
+            cursor.next();
+        }
+        if run.is_empty() {
+            break;
+        }
+        replaced += run.len();
+        result.extend(run, ());
+    }
     result.append(cursor.suffix(), ());
     result
 }
@@ -1930,15 +1997,17 @@ impl Element for List {
         if last_item_width
             .is_none_or(|width| width != bounds.size.width - padding.along(Axis::Horizontal))
         {
-            let new_items = SumTree::from_iter(
-                state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: item.size_hint(),
+            // Only the measured items change: the others already are what this
+            // makes of them. Rebuilding the whole tree cost its length on
+            // every frame of a resize.
+            let summary = state.items.summary();
+            let measured = summary.count - summary.unrendered_count;
+            state.items = replace_counted(&state.items, measured, MeasuredCount, |item| {
+                item.size().map(|size| ListItem::Unmeasured {
+                    size_hint: Some(size),
                     focus_handle: item.focus_handle(),
-                }),
-                (),
-            );
-
-            state.items = new_items;
+                })
+            });
             state.measuring_behavior.reset();
         }
 
@@ -2057,7 +2126,7 @@ impl sum_tree::Item for ListItem {
                     px(0.)
                 },
                 has_focus_handles: focus_handle.is_some(),
-                has_unknown_height: size_hint.is_none(),
+                unknown_height_count: usize::from(size_hint.is_none()),
                 unrendered_count: 1,
             },
             ListItem::Measured {
@@ -2066,7 +2135,7 @@ impl sum_tree::Item for ListItem {
                 count: 1,
                 height: size.height,
                 has_focus_handles: focus_handle.is_some(),
-                has_unknown_height: false,
+                unknown_height_count: 0,
                 unrendered_count: 0,
             },
         }
@@ -2082,7 +2151,7 @@ impl sum_tree::ContextLessSummary for ListItemSummary {
         self.count += summary.count;
         self.height += summary.height;
         self.has_focus_handles |= summary.has_focus_handles;
-        self.has_unknown_height |= summary.has_unknown_height;
+        self.unknown_height_count += summary.unknown_height_count;
         self.unrendered_count += summary.unrendered_count;
     }
 }
@@ -2104,6 +2173,26 @@ impl<'a> sum_tree::Dimension<'a, ListItemSummary> for Unmeasured {
 
     fn add_summary(&mut self, summary: &'a ListItemSummary, _: ()) {
         self.0 += summary.unrendered_count;
+    }
+}
+
+impl<'a> sum_tree::Dimension<'a, ListItemSummary> for MeasuredCount {
+    fn zero(_cx: ()) -> Self {
+        Default::default()
+    }
+
+    fn add_summary(&mut self, summary: &'a ListItemSummary, _: ()) {
+        self.0 += summary.count - summary.unrendered_count;
+    }
+}
+
+impl<'a> sum_tree::Dimension<'a, ListItemSummary> for UnknownHeight {
+    fn zero(_cx: ()) -> Self {
+        Default::default()
+    }
+
+    fn add_summary(&mut self, summary: &'a ListItemSummary, _: ()) {
+        self.0 += summary.unknown_height_count;
     }
 }
 
@@ -2184,6 +2273,104 @@ mod test {
         );
         assert_eq!(scroll_top.item_ix, 0);
         assert_eq!(scroll_top.offset_in_item, px(10.));
+    }
+
+    #[test]
+    fn test_replace_counted_touches_only_the_counted_items() {
+        use super::{ListItem, MeasuredCount, UnknownHeight, replace_counted};
+        use sum_tree::SumTree;
+
+        let measured = |ix: usize| ix % 7 == 3 || (100..180).contains(&ix) || ix == 499;
+        let known = |ix: usize| measured(ix) || ix % 5 == 0;
+        let tree = SumTree::from_iter(
+            (0..500).map(|ix| {
+                let size = size(px(ix as f32), px(1. + ix as f32));
+                if measured(ix) {
+                    ListItem::Measured {
+                        size,
+                        focus_handle: None,
+                    }
+                } else {
+                    ListItem::Unmeasured {
+                        size_hint: known(ix).then_some(size),
+                        focus_handle: None,
+                    }
+                }
+            }),
+            (),
+        );
+        let summary = tree.summary();
+        let count = |f: &dyn Fn(usize) -> bool| (0..500).filter(|ix| f(*ix)).count();
+        assert_eq!(summary.count - summary.unrendered_count, count(&measured));
+        assert_eq!(summary.unknown_height_count, count(&|ix| !known(ix)));
+
+        let stale = replace_counted(&tree, count(&measured), MeasuredCount, |item| {
+            item.size().map(|size| ListItem::Unmeasured {
+                size_hint: Some(size),
+                focus_handle: None,
+            })
+        });
+        assert_eq!(stale.summary().unrendered_count, 500);
+        assert_eq!(stale.summary().height, summary.height);
+        let hints =
+            |tree: &SumTree<ListItem>| tree.iter().map(|i| i.size_hint()).collect::<Vec<_>>();
+        assert_eq!(hints(&stale), hints(&tree));
+
+        let hint = size(px(0.), px(9.));
+        let full = replace_counted(&tree, summary.unknown_height_count, UnknownHeight, |item| {
+            item.size_hint().is_none().then_some(ListItem::Unmeasured {
+                size_hint: Some(hint),
+                focus_handle: None,
+            })
+        });
+        assert_eq!(full.summary().unknown_height_count, 0);
+        assert_eq!(full.summary().unrendered_count, summary.unrendered_count);
+        for (ix, (new, old)) in full.iter().zip(tree.iter()).enumerate() {
+            assert_eq!(new.size(), old.size(), "{ix}");
+            assert_eq!(
+                new.size_hint(),
+                Some(old.size_hint().unwrap_or(hint)),
+                "{ix}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_width_change_and_estimate_keep_the_place(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, crate::ListAlignment::Top, px(0.));
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| {
+                    div().h(px(20.)).w_full().into_any()
+                })
+                .size_full()
+            }
+        }
+        let mut draw = |width: f32| {
+            cx.draw(point(px(0.), px(0.)), size(px(width), px(100.)), |_, cx| {
+                cx.new(|_| TestView(state.clone())).into_any_element()
+            });
+        };
+        draw(100.);
+        assert_eq!(state.unknown_height_count(), 995);
+        state.estimate_unknown_heights();
+        assert_eq!(state.unknown_height_count(), 0);
+        assert_eq!(state.max_offset_for_scrollbar().y, px(20. * 1000. - 100.));
+
+        state.scroll_to(gpui::ListOffset {
+            item_ix: 500,
+            offset_in_item: px(5.),
+        });
+        draw(100.);
+        assert_eq!(state.unmeasured_count(), 989);
+        draw(80.);
+        // Everything is stale but what was just drawn.
+        assert_eq!(state.unmeasured_count(), 994);
+        assert_eq!(state.logical_scroll_top().item_ix, 500);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(5.));
+        assert_eq!(state.scroll_px_offset_for_scrollbar().y, px(-10005.));
     }
 
     #[gpui::test]
