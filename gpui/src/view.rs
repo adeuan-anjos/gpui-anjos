@@ -319,6 +319,10 @@ struct ViewElementState {
     /// The entities the view accessed while it was last drawn, in any phase,
     /// restored when its prepaint is reused so the window stays subscribed.
     accessed_entities: FxHashSet<EntityId>,
+    /// O quadro a que os intervalos se referem ([`Window::draw_count`]). Dentro de outra
+    /// view em cache, enquanto a de fora é reaproveitada esta não é visitada, e os
+    /// intervalos dela ficam os de um quadro mais antigo: não servem mais.
+    drawn_in: u64,
 }
 
 struct ViewElementCacheKey {
@@ -548,6 +552,7 @@ fn prepaint_view(
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
+                    && element_state.drawn_in.wrapping_add(1) == window.draw_count
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -555,6 +560,7 @@ fn prepaint_view(
                         .extend_accessed(element_state.accessed_entities.iter().copied());
                     let prepaint_end = window.prepaint_index();
                     element_state.prepaint_range = prepaint_start..prepaint_end;
+                    element_state.drawn_in = window.draw_count;
 
                     return (None, element_state);
                 }
@@ -575,6 +581,7 @@ fn prepaint_view(
                     Some(element),
                     ViewElementState {
                         accessed_entities,
+                        drawn_in: window.draw_count,
                         prepaint_range: prepaint_start..prepaint_end,
                         paint_range: PaintIndex::default()..PaintIndex::default(),
                         cache_key: ViewElementCacheKey {

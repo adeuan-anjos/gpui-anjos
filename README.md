@@ -359,6 +359,10 @@ As demais, da lista abaixo, continuam.
       dos botões dela continuam valendo quando a view em que estão é
       reaproveitada. Antes, a janela só se arrastava no quadro em que a barra
       era desenhada. O oficial tem o mesmo defeito.
+  54. **View em cache dentro de outra** (`view.rs`): uma view só é
+      reaproveitada se o que ela guardou é do quadro anterior. Antes, desenhar
+      a de fora sem cache depois de alguns quadros reaproveitados repetia
+      pedaços de outra view ou derrubava o app.
 
 ## Fazer uma correção nova
 

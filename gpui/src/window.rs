@@ -1581,7 +1581,7 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     /// The questions each view asked about the focus while it was drawn.
     focus_reads: RefCell<FxHashMap<EntityId, FocusReads>>,
-    draw_count: u64,
+    pub(crate) draw_count: u64,
     /// This frame was requested only to correct answers about the focus.
     correcting_focus: bool,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
@@ -12913,6 +12913,127 @@ mod cached_view_tests {
         cx.update(|window, _| {
             assert_eq!(window.rendered_frame.window_control_hitboxes.len(), 2);
         });
+    }
+
+    /// Uma view em cache dentro de outra, que o app às vezes desenha sem cache.
+    struct NestedRoot {
+        neighbor: Entity<Block>,
+        outer: Entity<NestedOuter>,
+        cached: bool,
+    }
+
+    impl Render for NestedRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let full = StyleRefinement::default().size(px(100.));
+            div()
+                .flex()
+                .child(self.neighbor.clone())
+                .child(match self.cached {
+                    true => self.outer.clone().cached(full).into_any_element(),
+                    false => div()
+                        .size(px(100.))
+                        .child(self.outer.clone())
+                        .into_any_element(),
+                })
+        }
+    }
+
+    struct NestedOuter {
+        inner: Entity<Block>,
+    }
+
+    impl Render for NestedOuter {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let full = StyleRefinement::default().size(px(100.));
+            div().size(px(100.)).child(self.inner.clone().cached(full))
+        }
+    }
+
+    #[gpui::test]
+    fn test_nested_cached_view_survives_an_uncached_parent(cx: &mut TestAppContext) {
+        let block = |squares| Block {
+            squares,
+            renders: 0,
+        };
+        let neighbor = cx.new(|_| block(60));
+        let inner = cx.new(|_| block(4));
+        let outer = {
+            let inner = inner.clone();
+            cx.new(|_| NestedOuter { inner })
+        };
+        let (root, cx) = cx.add_window_view(|_, _| NestedRoot {
+            neighbor: neighbor.clone(),
+            outer,
+            cached: true,
+        });
+        // O que a de dentro pinta e onde responde, no quadro à vista.
+        let drawn = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let frame = &window.rendered_frame;
+                let inside = |bounds: Bounds<Pixels>| bounds.left() >= px(100.);
+                let hitboxes = frame
+                    .hitboxes
+                    .iter()
+                    .filter(|hitbox| inside(hitbox.bounds) && hitbox.bounds.size.width == px(10.));
+                let scale = window.scale_factor();
+                let quads = frame.scene.quads.iter().filter(|quad| {
+                    quad.bounds.origin.x.0 >= 100. * scale
+                        && quad.bounds.size.width.0 == 10. * scale
+                });
+                (hitboxes.count(), quads.count())
+            })
+        };
+        assert_eq!(drawn(cx), (4, 4));
+        for squares in [1, 80, 3] {
+            // A de fora é reaproveitada algumas vezes, com índices que mudam a cada uma.
+            for extra in 0..3 {
+                neighbor.update(cx, |neighbor, cx| {
+                    neighbor.squares = squares + extra;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert_eq!(drawn(cx), (4, 4));
+            }
+            // E então desenhada sem cache, com a de dentro ainda em cache.
+            for cached in [false, false, true] {
+                root.update(cx, |root, cx| {
+                    root.cached = cached;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                assert_eq!(drawn(cx), (4, 4), "{squares} quadrados, em cache: {cached}");
+            }
+        }
+    }
+
+    /// O cache continua valendo: só o quadro em que os índices não são os do anterior
+    /// refaz a view de dentro.
+    #[gpui::test]
+    fn test_nested_cached_view_is_still_reused(cx: &mut TestAppContext) {
+        let block = |squares| Block {
+            squares,
+            renders: 0,
+        };
+        let neighbor = cx.new(|_| block(1));
+        let inner = cx.new(|_| block(4));
+        let outer = {
+            let inner = inner.clone();
+            cx.new(|_| NestedOuter { inner })
+        };
+        let (_, cx) = cx.add_window_view(|_, _| NestedRoot {
+            neighbor: neighbor.clone(),
+            outer,
+            cached: false,
+        });
+        let before = inner.read_with(cx, |inner, _| inner.renders);
+        for squares in 0..10 {
+            neighbor.update(cx, |neighbor, cx| {
+                neighbor.squares = squares;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(inner.read_with(cx, |inner, _| inner.renders), before);
     }
 }
 
