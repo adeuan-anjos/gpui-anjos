@@ -21,6 +21,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 use sum_tree::Bias;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
     DiagnosticSet, DisplayMap, FoldPlaceholderRenderer, GutterColumn, InputContextMenuCapabilities,
@@ -585,6 +586,10 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) cursor_line_end_affinity: bool,
     pub(super) pattern: Option<regex::Regex>,
     pub(super) validate: Option<Box<dyn Fn(&str, &mut App) -> bool + 'static>>,
+    /// See [`Self::set_max_length`].
+    max_length: Option<usize>,
+    /// An edit made by the host, inside [`Self::with_edits_allowed`].
+    host_edit: bool,
     /// The step strategy for [`super::NumberInput`] to increment/decrement.
     /// See [`Self::step`] and [`Self::step_by`].
     pub(crate) number_step: Option<NumberStep>,
@@ -1209,6 +1214,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             loading: false,
             pattern: None,
             validate: None,
+            max_length: None,
+            host_edit: false,
             number_step: Some(NumberStep::Fixed(1.)),
             number_min: None,
             number_max: None,
@@ -1606,7 +1613,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(super) fn with_edits_allowed(&mut self, f: impl FnOnce(&mut Self)) {
         let (was_disabled, was_readonly) = (self.disabled, self.readonly);
         (self.disabled, self.readonly) = (false, false);
+        let was_host_edit = std::mem::replace(&mut self.host_edit, true);
         f(self);
+        self.host_edit = was_host_edit;
         (self.disabled, self.readonly) = (was_disabled, was_readonly);
     }
 
@@ -5294,6 +5303,75 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
+    /// Limit what the user can type or paste to `max` characters in total, like
+    /// `maxlength` in HTML: what fits goes in, before any validation, and the
+    /// rest is dropped. Text already there is never cut, even above the limit,
+    /// and the host can still set any value. A composition is only limited when
+    /// it ends, with or without a final text from the platform.
+    pub fn set_max_length(&mut self, max: Option<usize>) {
+        self.max_length = max;
+    }
+
+    /// The start of `new_text` that fits in place of `range`, never splitting
+    /// a grapheme.
+    fn fitting<'a>(&self, range: &Range<usize>, new_text: &'a str) -> &'a str {
+        let Some(max) = self.max_length else {
+            return new_text;
+        };
+        if self.host_edit || self.replaying_history {
+            return new_text;
+        }
+        let kept = self.text.len_chars() - self.text.slice(range.clone()).len_chars();
+        let mut room = max.saturating_sub(kept);
+        // A character takes at least one byte.
+        if new_text.len() <= room {
+            return new_text;
+        }
+        let mut end = 0;
+        for grapheme in new_text.graphemes(true) {
+            let Some(left) = room.checked_sub(grapheme.chars().count()) else {
+                break;
+            };
+            room = left;
+            end += grapheme.len();
+        }
+        &new_text[..end]
+    }
+
+    /// A composition that ends without a final text leaves its preedit in the
+    /// field, which was never limited: commit what fits of it, or bring back the
+    /// text from before when that part is not valid.
+    fn limit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(marked) = self.ime_marked_range else {
+            return;
+        };
+        let range = marked.start..marked.end;
+        let preedit = self.text.slice(range.clone()).to_string();
+        let fitted = self.fitting(&range, &preedit).to_string();
+        if fitted == preedit {
+            return;
+        }
+        // `unmark_text` reports the change, and nothing was typed here.
+        let was_emitting = std::mem::replace(&mut self.emit_events, false);
+        let was_silent = std::mem::replace(&mut self.silent_replace_text, true);
+        let range_utf16 = self.range_to_utf16(&range);
+        self.replace_text_in_range(Some(range_utf16), &fitted, window, cx);
+        if self.ime_marked_range.is_some()
+            && let Some(original) = self.ime_original_text.clone()
+        {
+            // Before the composition the text was accepted.
+            let was_validated = std::mem::replace(&mut self.validated_token_edit, true);
+            let was_host_edit = std::mem::replace(&mut self.host_edit, true);
+            let all = self.range_to_utf16(&(0..self.text.len()));
+            self.replace_text_in_range(Some(all), &original.to_string(), window, cx);
+            self.set_cursor_to(range.start.min(self.text.len()));
+            self.validated_token_edit = was_validated;
+            self.host_edit = was_host_edit;
+        }
+        self.silent_replace_text = was_silent;
+        self.emit_events = was_emitting;
+    }
+
     pub(crate) fn is_valid_input(&self, new_text: &str, cx: &mut Context<Self>) -> bool {
         if new_text.is_empty() {
             return true;
@@ -6008,6 +6086,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.limit_composition(window, cx);
         let had_marked_range = self.ime_marked_range.take().is_some();
         // Only a composition has a transaction to close. Platforms also send this
         // without one, and committing then would close a group the host opened.
@@ -6058,6 +6137,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.normalize_input(new_text)
         };
         let new_text: &str = &new_text;
+        let typed_text = new_text;
 
         let range = range_utf16
             .as_ref()
@@ -6068,6 +6148,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }))
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
+        let new_text = self.fitting(&range, new_text);
+        // Nothing fits and nothing was selected: not an edit at all.
+        if new_text.is_empty() && !typed_text.is_empty() && range.is_empty() {
+            return;
+        }
 
         // Skip-over as a pure cursor move: a typed closer that already follows
         // the cursor moves past it without touching text or history, so Undo

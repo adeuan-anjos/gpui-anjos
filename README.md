@@ -372,6 +372,11 @@ As demais, da lista abaixo, continuam.
   56. **Arrastar a barra até o fim** (`list.rs`): numa lista alinhada pelo
       topo, o fim da trilha é o fim da lista. Antes, com alturas estimadas
       menores que as reais, as últimas linhas ficavam fora de alcance.
+  57. **Limite de letras no campo** (`gpui-base`, `state.rs`):
+      `set_max_length`, o `maxlength` do HTML. Do que a pessoa digita ou cola,
+      entra só o que cabe, antes da validação e do desfazer; o que já estava
+      não é cortado, e o programa pode passar do limite. Vale também para uma
+      composição (IME) que termina sem o texto final, como ao sair do campo.
 
 ## Fazer uma correção nova
 
