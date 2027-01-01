@@ -1132,6 +1132,44 @@ impl StateInner {
         }
     }
 
+    /// Moves the scroll top by `step`, counted inside the item at the top. As
+    /// pixels from the start of the list, an `f32` cannot hold the short steps
+    /// of an animation past some hundred thousand pixels.
+    fn move_scroll_top(&mut self, step: Pixels, max: Pixels) {
+        let logical = self.logical_scroll_top();
+        let from = if self.scroll_top(&logical) > max {
+            self.list_offset_at_y(max)
+        } else {
+            logical
+        };
+        let mut cursor = self.items.cursor::<Count>(());
+        cursor.seek(&Count(from.item_ix), Bias::Right);
+        let height = |item: Option<&ListItem>| item.and_then(|item| item.size_hint());
+        let mut to = ListOffset {
+            item_ix: from.item_ix,
+            offset_in_item: from.offset_in_item + step,
+        };
+        while to.offset_in_item < px(0.) {
+            if to.item_ix == 0 {
+                to.offset_in_item = px(0.);
+                break;
+            }
+            cursor.prev();
+            to.item_ix -= 1;
+            to.offset_in_item += height(cursor.item()).map_or(px(0.), |size| size.height);
+        }
+        while let Some(size) = height(cursor.item())
+            && to.offset_in_item >= size.height
+            && step > px(0.)
+        {
+            cursor.next();
+            to.item_ix += 1;
+            to.offset_in_item -= size.height;
+        }
+        drop(cursor);
+        self.set_scroll_anchor(Some(to));
+    }
+
     fn call_scroll_handler(&mut self, height: Pixels, window: &mut Window, cx: &mut App) {
         let scroll_top = self.logical_scroll_top();
         if let Some(handler) = self.scroll_handler.as_mut() {
@@ -1171,19 +1209,19 @@ impl StateInner {
         let anchor = self.logical_scroll_top();
         let running = self.smooth.filter(|smooth| smooth.anchor == anchor);
         let remaining = running.map_or(px(0.), |smooth| smooth.curve.target().y - smooth.applied);
-        let base = top + remaining;
-        let goal = (base - delta_y).max(px(0.)).min(max);
-        if goal == base && running.is_none() {
+        // Kept as a distance: added to `top`, a small one is lost in a very tall list.
+        let distance = (remaining - delta_y).max(-top).min(max - top);
+        if distance == remaining && running.is_none() {
             return;
         }
         window.scroll_consumed = true;
-        if goal == base {
+        if distance == remaining {
             return;
         }
         let now = window.frame_time(cx);
         self.smooth = Some(match running {
             Some(mut smooth) => {
-                let target = smooth.applied + (goal - top);
+                let target = smooth.applied + distance;
                 smooth.curve.retarget(point(px(0.), target), now);
                 smooth
             }
@@ -1191,7 +1229,7 @@ impl StateInner {
                 curve: crate::smooth_scroll::SmoothScroll::new(
                     crate::ScrollAnimationKind::Wheel,
                     Point::default(),
-                    point(px(0.), goal - top),
+                    point(px(0.), distance),
                     now,
                 ),
                 applied: px(0.),
@@ -1217,16 +1255,25 @@ impl StateInner {
         smooth.applied = position.y;
         let max = self.scroll_max(height);
         let top = self.resolved_scroll_top(max);
-        let next = (top + step).max(px(0.)).min(max);
-        if next != top {
-            self.set_scroll_top_px(next, max);
+        let moved = step != px(0.)
+            && if step > px(0.) {
+                top < max
+            } else {
+                top > px(0.)
+            };
+        if moved {
+            if step >= max - top {
+                self.set_scroll_top_px(max, max);
+            } else {
+                self.move_scroll_top(step, max);
+            }
             if step < px(0.) {
                 self.follow_state.stop_following();
             }
             self.call_scroll_handler(height, window, cx);
         }
         // Stuck at an edge: nothing left to animate.
-        if running && (next != top || step == px(0.)) {
+        if running && (moved || step == px(0.)) {
             smooth.anchor = self.logical_scroll_top();
             self.smooth = Some(smooth);
             window.request_animation_frame();

@@ -377,6 +377,10 @@ As demais, da lista abaixo, continuam.
       entra só o que cabe, antes da validação e do desfazer; o que já estava
       não é cortado, e o programa pode passar do limite. Vale também para uma
       composição (IME) que termina sem o texto final, como ao sair do campo.
+  58. **Roda animada numa lista muito alta** (`list.rs`): o passo da animação
+      é somado dentro da linha do alto. Somado à posição desde o começo da
+      lista, um `f32`, ele se perdia a partir de umas centenas de milhares de
+      pixels, e a animação parava como se tivesse chegado à borda.
 
 ## Fazer uma correção nova
 
