@@ -143,6 +143,7 @@ struct DirectWriteState {
 
 impl DirectWriteTextSystem {
     pub(crate) fn new() -> Result<Self> {
+        paint_glyph::prepare();
         let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         // The `IDWriteInMemoryFontFileLoader` here is supported starting from
         // Windows 10 Creators Update, which consequently requires the entire
@@ -2111,7 +2112,7 @@ fn is_line_separator(character: char) -> bool {
 /// (or without COM on the thread) this returns `None` and the caller keeps the
 /// COLRv0 path.
 mod paint_glyph {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, sync::OnceLock};
 
     use anyhow::Result;
     use gpui::{Bounds, DevicePixels, RenderGlyphParams, point, size};
@@ -2124,24 +2125,78 @@ mod paint_glyph {
                 Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
                 Imaging::*,
             },
-            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            System::Com::{
+                APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, CLSCTX_INPROC_SERVER,
+                COINIT_MULTITHREADED, CoCreateInstance, CoGetApartmentType, CoInitializeEx,
+            },
         },
         core::Interface,
     };
     use windows_numerics::Vector2;
 
-    /// Direct2D and WIC factories of the current thread.
+    /// Direct2D and WIC factories, shared by every thread.
     struct Painter {
         d2d: ID2D1Factory1,
         wic: IWICImagingFactory,
         feature_level: DWRITE_PAINT_FEATURE_LEVEL,
     }
 
+    // SAFETY: the Direct2D factory is created multi-threaded, and the WIC
+    // factory is free-threaded.
+    unsafe impl Send for Painter {}
+    unsafe impl Sync for Painter {}
+
+    /// `None` when Direct2D can't draw paint glyphs here. Never dropped:
+    /// releasing the Direct2D software device after `ExitProcess` has torn down
+    /// the thread pool frees a pool timer that no longer exists
+    /// (STATUS_INVALID_PARAMETER, 0xC000000D).
+    static PAINTER: OnceLock<Option<Painter>> = OnceLock::new();
+
+    /// Creates the painter ahead of the first emoji, off the main thread: its
+    /// software device takes 10 to 30 ms, which used to land in one frame.
+    pub(super) fn prepare() {
+        if PAINTER.get().is_none() {
+            // Not started: the first emoji creates it.
+            let _ = std::thread::Builder::new()
+                .name("emoji painter".into())
+                .spawn(|| {
+                    PAINTER.get_or_init(create);
+                });
+        }
+    }
+
+    /// Whether this thread initialized COM. One that did not keeps the COLRv0
+    /// path, as documented above, even while the painter's own thread gives the
+    /// whole process an implicit apartment.
+    fn has_com() -> bool {
+        let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.is_ok()
+            && qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA
+    }
+
+    fn painter() -> Option<&'static Painter> {
+        if !has_com() {
+            return None;
+        }
+        PAINTER
+            .get_or_init(|| std::thread::spawn(create).join().ok().flatten())
+            .as_ref()
+    }
+
+    /// Runs on a thread of its own.
+    fn create() -> Option<Painter> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .map_err(anyhow::Error::from)
+            .and_then(|()| Painter::new())
+            .inspect_err(|error| log::info!("COLRv1 emoji unavailable: {error:#}"))
+            .ok()
+    }
+
     impl Painter {
         fn new() -> Result<Self> {
             unsafe {
-                let d2d: ID2D1Factory1 =
-                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+                let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)?;
                 let wic: IWICImagingFactory =
                     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
                 let mut painter = Self {
@@ -2232,13 +2287,6 @@ mod paint_glyph {
     type LastGlyph = Option<(RenderGlyphParams, Option<Rc<PaintGlyphImage>>)>;
 
     thread_local! {
-        /// `None` until first use; `Some(None)` when Direct2D can't draw
-        /// paint glyphs here. Never dropped: on the main thread the TLS
-        /// destructors run after `ExitProcess` has torn down the thread pool,
-        /// and releasing the Direct2D software device then frees a pool timer
-        /// that no longer exists (STATUS_INVALID_PARAMETER, 0xC000000D).
-        static PAINTER: std::mem::ManuallyDrop<RefCell<Option<Option<Painter>>>> =
-            const { std::mem::ManuallyDrop::new(RefCell::new(None)) };
         /// The last glyph drawn: the atlas asks for the bounds and then for
         /// the pixels of the same glyph.
         static LAST: RefCell<LastGlyph> = const { RefCell::new(None) };
@@ -2259,18 +2307,10 @@ mod paint_glyph {
         }) {
             return Ok(image);
         }
-        let image = PAINTER.with(|painter| {
-            let mut painter = painter.borrow_mut();
-            let painter = painter.get_or_insert_with(|| {
-                Painter::new()
-                    .inspect_err(|error| log::info!("COLRv1 emoji unavailable: {error:#}"))
-                    .ok()
-            });
-            match painter.as_mut() {
-                Some(painter) => draw(painter, factory, glyph_run, origin),
-                None => Ok(None),
-            }
-        })?;
+        let image = match painter() {
+            Some(painter) => draw(painter, factory, glyph_run, origin)?,
+            None => None,
+        };
         let image = image.map(Rc::new);
         LAST.set(Some((params.clone(), image.clone())));
         Ok(image)

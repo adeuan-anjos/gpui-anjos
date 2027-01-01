@@ -381,6 +381,10 @@ As demais, da lista abaixo, continuam.
       é somado dentro da linha do alto. Somado à posição desde o começo da
       lista, um `f32`, ele se perdia a partir de umas centenas de milhares de
       pixels, e a animação parava como se tivesse chegado à borda.
+  59. **Primeiro emoji colorido fora do quadro** (`direct_write.rs`): o
+      dispositivo de software do Direct2D, que leva de 10 a 30 ms, é criado
+      noutra linha de execução ao abrir o app, e é um só para todas. Uma linha
+      sem COM continua no desenho COLRv0.
 
 ## Fazer uma correção nova
 
